@@ -1,0 +1,29 @@
+/**
+ * Paired positive/negative fixture test template for repository invariants.
+ * Adapt test runner imports (node:test or vitest) to match your repository.
+ */
+import assert from "node:assert/strict";
+import test from "node:test";
+import { inspectInvariants } from "../scripts/check-invariants.mjs";
+import { RULES } from "../scripts/invariants.rules.mjs";
+
+test("negative fixture: rejects insecure TLS setting", async () => {
+  const errors = await inspectInvariants(
+    "src/client.ts",
+    "const agent = { rejectUnauthorized: false };",
+    RULES,
+  );
+  assert.deepEqual(
+    errors.map((e) => e.rule),
+    ["no-insecure-tls"],
+  );
+});
+
+test("positive fixture: allows strict TLS and qualified SQL", async () => {
+  const errors = await inspectInvariants(
+    "src/client.ts",
+    'const agent = { rejectUnauthorized: true }; const q = "DELETE FROM users WHERE id = ?";',
+    RULES,
+  );
+  assert.deepEqual(errors, []);
+});

@@ -1,0 +1,1258 @@
+#!/usr/bin/python3 -I
+"""Hardened, harness-agnostic read-only external review CLI (prod-skills).
+
+Single-file Python 3 stdlib executable safe under `python3 -I`.
+
+Security & correctness guarantees:
+1. Trusted executable resolution with ownership/permission checks, sanitized child
+   environment, and strict fail-closed backend & isolation admission gating.
+2. Phase 1 verified backend: `codex` (`os_readonly_sandbox`) with `--strict-config`,
+   `-C <realpath>`, `-s read-only` placed BEFORE `resume`, `--ignore-user-config`,
+   `--ignore-rules`, `--disable hooks/plugins/apps/skill_mcp_dependency_install`,
+   `approval_policy="never"`, `approvals_reviewer="user"`, and automatic disabling
+   of ancestor project `.codex/config.toml` `mcp_servers` entries.
+3. Immutable Git snapshot pinning (`--review-base` + `--review-tree`), local-only
+   `cat-file --batch-check` (`GIT_NO_LAZY_FETCH=1`), and full repo-wide diff check.
+4. State directory priority: `$EXT_REVIEW_STATE_DIR` -> `<git-common-dir>/ext-review/uid-<uid>`
+   -> `${XDG_CACHE_HOME:-$HOME/.cache}/ext-review/uid-<uid>`, enforcing `0o700`
+   ownership and symlink refusal (`O_NOFOLLOW`/`O_EXCL`).
+5. `flock` writer serialization, unified queue+run deadline, process-group cleanup
+   (`SIGTERM` -> `SIGKILL`) before lock release, `ps lstart`-verified `cancel`,
+   and side-effect-free `status` and `--dry-run`.
+"""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+try:
+    import tomllib  # Python 3.11+
+except ImportError:
+    tomllib = None  # type: ignore[assignment]
+from typing import Any, Dict, List, NoReturn, Optional, Tuple
+import uuid
+
+DEFAULT_MODEL = "gpt-6.2-sol"
+ALLOWED_EFFORTS = ("low", "medium", "high", "xhigh")
+MODEL_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
+OID_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+REVIEW_DIFF_ARGS = (
+    "--no-lazy-fetch",
+    "--no-replace-objects",
+    "diff",
+    "--no-relative",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--binary",
+    "--ignore-submodules=none",
+    "--submodule=short",
+)
+PASSTHROUGH_ENV_KEYS = (
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "all_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "OPENAI_API_KEY",
+    "CODEX_HOME",
+)
+TRUSTED_BIN_DIRS = (
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+)
+
+# Phase 1 admits ONLY the verified Codex backend. Additional backends require
+# pinned version detection, explicit read-only tool allowlists with isolated
+# startup config, and passing real negative write-attempt integration tests.
+VERIFIED_BACKENDS: Dict[str, Dict[str, str]] = {
+    "codex": {
+        "isolation_level": "os_readonly_sandbox",
+    },
+}
+ISOLATION_RANK: Dict[str, int] = {
+    "tool_allowlist_readonly": 1,
+    "os_readonly_sandbox": 2,
+}
+
+
+def fail(msg: str, code: int = 2) -> NoReturn:
+    sys.stderr.write(f"ERROR: {msg}\n")
+    sys.exit(code)
+
+
+def safe_slug(val: str, max_len: int = 32) -> str:
+    cleaned = SLUG_RE.sub("_", val.strip()).strip("_") or "default"
+    return cleaned[:max_len]
+
+
+def is_trusted_executable(candidate: Path, allow_symlink: bool = True) -> Optional[str]:
+    if not allow_symlink and candidate.is_symlink():
+        return None
+    try:
+        resolved = os.path.realpath(str(candidate))
+        st = os.stat(resolved)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    if not os.access(resolved, os.X_OK):
+        return None
+    uid = os.getuid()
+    if st.st_uid not in (0, uid):
+        return None
+    if (st.st_mode & 0o022) != 0:
+        return None
+    return str(candidate)
+
+
+def resolve_system_binary(name: str, env_override_key: Optional[str] = None) -> str:
+    if env_override_key:
+        override = os.environ.get(env_override_key)
+        if override:
+            p = Path(override)
+            if not p.is_absolute():
+                fail(f"{env_override_key} must be an absolute path: {override!r}")
+            trusted = is_trusted_executable(p, allow_symlink=False)
+            if not trusted:
+                fail(
+                    f"{env_override_key} is not a trusted non-symlink executable owned by current user/root without group/world write: {override}"
+                )
+            return trusted
+    for directory in TRUSTED_BIN_DIRS:
+        candidate = Path(directory) / name
+        trusted = is_trusted_executable(candidate, allow_symlink=True)
+        if trusted:
+            return trusted
+    fail(f"Trusted executable {name!r} not found in {', '.join(TRUSTED_BIN_DIRS)}")
+
+
+def validate_owned_dir(path: Path) -> None:
+    uid = os.getuid()
+    if path.is_symlink():
+        fail(f"Refusing symlink directory: {path}")
+    st = path.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
+        fail(f"Unsafe ownership or non-directory at {path}")
+    if (st.st_mode & 0o077) != 0:
+        fail(f"Directory permissions too wide ({oct(st.st_mode & 0o777)}) on {path}")
+
+
+def ensure_private_dir(path: Path) -> None:
+    if path.is_symlink():
+        fail(f"Refusing symlink directory: {path}")
+    if not path.exists():
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(str(path), 0o700)
+    validate_owned_dir(path)
+
+
+def compute_binding_key(session: str, resolved_cwd: str) -> str:
+    digest = hashlib.sha256(
+        f"{session}\0{resolved_cwd}".encode("utf-8")
+    ).hexdigest()[:16]
+    return f"{safe_slug(session)}__{digest}"
+
+
+def build_clean_env() -> Dict[str, str]:
+    env: Dict[str, str] = {
+        "PATH": ":".join(TRUSTED_BIN_DIRS),
+        "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+    }
+    for key in PASSTHROUGH_ENV_KEYS:
+        val = os.environ.get(key)
+        if val:
+            env[key] = val
+    return env
+
+
+def git_common_dir(git_bin: str, cwd: str, env: Dict[str, str]) -> Optional[Path]:
+    try:
+        res = subprocess.run(
+            [git_bin, "-C", cwd, "rev-parse", "--git-common-dir"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except Exception:
+        return None
+    if res.returncode != 0:
+        return None
+    raw = res.stdout.strip()
+    if not raw:
+        return None
+    p = Path(raw)
+    if not p.is_absolute():
+        p = (Path(cwd) / p).resolve()
+    return p if p.is_dir() else None
+
+
+def resolve_state_root(git_bin: str, resolved_cwd: str, env: Dict[str, str]) -> Path:
+    uid = os.getuid()
+    override = os.environ.get("EXT_REVIEW_STATE_DIR")
+    if override:
+        p = Path(override)
+        if not p.is_absolute():
+            fail(f"EXT_REVIEW_STATE_DIR must be an absolute path: {override!r}")
+        if p.is_symlink():
+            fail(f"Refusing symlink EXT_REVIEW_STATE_DIR: {p}")
+        return p
+
+    common = git_common_dir(git_bin, resolved_cwd, env)
+    if common is not None:
+        return common / "ext-review" / f"uid-{uid}"
+
+    xdg_cache = os.environ.get("XDG_CACHE_HOME")
+    base_cache = Path(xdg_cache) if xdg_cache else (Path.home() / ".cache")
+    return base_cache / "ext-review" / f"uid-{uid}"
+
+
+def read_regular_utf8_no_symlink(path_str: str, max_bytes: int = 2_000_000) -> str:
+    p = Path(path_str)
+    if p.is_symlink():
+        fail(f"Refusing symlink input file: {path_str}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(p), flags)
+    except OSError as exc:
+        fail(f"Cannot open input file {path_str}: {exc}")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            fail(f"Input is not a regular file: {path_str}")
+        if st.st_uid != os.getuid():
+            fail(f"Input file not owned by current user: {path_str}")
+        if st.st_size == 0:
+            fail(f"Input file is empty: {path_str}")
+        if st.st_size > max_bytes:
+            fail(f"Input file exceeds {max_bytes} bytes: {path_str}")
+        raw = b""
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            raw += chunk
+        return raw.decode("utf-8")
+    finally:
+        os.close(fd)
+
+
+def write_exclusive_file(path: Path, content: str) -> None:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags, 0o600)
+    try:
+        data = content.encode("utf-8")
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
+    finally:
+        os.close(fd)
+
+
+def sync_caller_out_file(dest_str: Optional[str], content: str) -> Optional[str]:
+    if not dest_str:
+        return None
+    dest = Path(dest_str)
+    if dest.is_symlink():
+        fail(f"Refusing symlink --out file: {dest_str}")
+    parent = dest.parent
+    if not parent.is_dir() or parent.is_symlink():
+        fail(f"--out parent directory does not exist or is symlink: {parent}")
+    tmp = parent / f".{dest.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    write_exclusive_file(tmp, content)
+    os.replace(str(tmp), str(dest))
+    return str(dest)
+
+
+def atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
+    tmp = path.parent / f".{path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    write_exclusive_file(tmp, json.dumps(data, indent=2, sort_keys=True) + "\n")
+    os.replace(str(tmp), str(path))
+
+
+def load_json_if_exists(path: Path) -> Dict[str, Any]:
+    if not path.exists():
+        return {}
+    if path.is_symlink():
+        fail(f"Refusing symlink state file: {path}")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        fail(f"Corrupt JSON file {path}: {exc}")
+
+
+def is_git_worktree(git_bin: str, cwd: str, env: Dict[str, str]) -> bool:
+    try:
+        r = subprocess.run(
+            [git_bin, "-C", cwd, "rev-parse", "--is-inside-work-tree"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return r.returncode == 0 and r.stdout.strip() == "true"
+    except Exception:
+        return False
+
+
+def check_review_objects(
+    git_bin: str,
+    base: Optional[str],
+    tree: Optional[str],
+    cwd: str,
+    env: Dict[str, str],
+    deadline: float,
+) -> None:
+    if base is None and tree is None:
+        return
+    if not base or not tree:
+        fail("--review-base and --review-tree must be supplied together")
+    if not all(OID_RE.fullmatch(oid) for oid in (base, tree)):
+        fail("Review objects must be full lowercase hexadecimal Git object IDs")
+    try:
+        result = subprocess.run(
+            [
+                git_bin,
+                "--no-replace-objects",
+                "-C",
+                cwd,
+                "cat-file",
+                "--batch-check=%(objectname) %(objecttype)",
+            ],
+            input=f"{base}\n{tree}\n",
+            capture_output=True,
+            text=True,
+            env={**env, "GIT_NO_LAZY_FETCH": "1"},
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        fail(f"Could not check review objects: {exc}")
+    if result.returncode != 0 or result.stdout.splitlines() != [
+        f"{base} commit",
+        f"{tree} tree",
+    ]:
+        fail(
+            "--review-base must be an existing full commit ID and --review-tree an existing full tree ID in --cwd"
+        )
+    try:
+        diff = subprocess.run(
+            [git_bin, *REVIEW_DIFF_ARGS, base, tree, "--"],
+            cwd=cwd,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=max(0.1, deadline - time.monotonic()),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        fail(f"Could not finish the full local Git review diff: {exc}")
+    if diff.returncode != 0:
+        fail(
+            "Full Git review diff unavailable with lazy fetch disabled; verify that trees and blobs are present locally"
+        )
+
+
+def _parse_mcp_server_keys_toml(raw_text: str, cfg: Path) -> List[str]:
+    """Parse top-level `mcp_servers` keys from `.codex/config.toml`, failing closed."""
+    if tomllib is None:
+        fail(
+            f"Cannot verify project Codex config {cfg} for MCP isolation without Python 3.11+ tomllib"
+        )
+    try:
+        parsed = tomllib.loads(raw_text)
+    except Exception as exc:
+        fail(
+            f"Cannot parse project Codex config {cfg} to guarantee MCP isolation: {exc}"
+        )
+    mcp_servers = parsed.get("mcp_servers")
+    if mcp_servers is not None and not isinstance(mcp_servers, dict):
+        fail(f"Malformed mcp_servers table in {cfg}")
+    if not isinstance(mcp_servers, dict):
+        return []
+    keys: List[str] = []
+    for raw_key in mcp_servers.keys():
+        if not isinstance(raw_key, str) or not raw_key:
+            fail(f"Invalid mcp_servers key {raw_key!r} in {cfg}")
+        formatted = (
+            raw_key
+            if re.fullmatch(r"[A-Za-z0-9_-]+", raw_key)
+            else json.dumps(raw_key)
+        )
+        if formatted not in keys:
+            keys.append(formatted)
+    return keys
+
+
+def find_project_mcp_disables(resolved_cwd: str) -> List[str]:
+    names: List[str] = []
+    cur = Path(resolved_cwd)
+    user_codex_raw = os.environ.get("CODEX_HOME")
+    user_codex_dir = (
+        Path(user_codex_raw).resolve()
+        if user_codex_raw
+        else (Path.home() / ".codex").resolve()
+    )
+    for directory in [cur] + list(cur.parents):
+        codex_dir = directory / ".codex"
+        try:
+            if codex_dir.resolve() == user_codex_dir:
+                continue
+        except OSError:
+            continue
+        cfg = codex_dir / "config.toml"
+        if cfg.is_symlink():
+            fail(f"Refusing symlink project Codex config: {cfg}")
+        if cfg.is_file():
+            try:
+                raw_text = cfg.read_bytes().decode("utf-8")
+            except Exception as exc:
+                fail(
+                    f"Cannot read project Codex config {cfg} to guarantee MCP isolation: {exc}"
+                )
+            for key in _parse_mcp_server_keys_toml(raw_text, cfg):
+                if key not in names:
+                    names.append(key)
+    overrides: List[str] = []
+    for key in names:
+        overrides.extend(["-c", f"mcp_servers.{key}.enabled=false"])
+    return overrides
+
+
+def get_ps_lstart(ps_bin: str, pid: int) -> Optional[str]:
+    try:
+        r = subprocess.run(
+            [ps_bin, "-o", "lstart=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        val = r.stdout.strip()
+        return val if (r.returncode == 0 and val) else None
+    except Exception:
+        return None
+
+
+def _verify_live_pgid_identity(
+    pid: int, pgid: int, ps_bin: str, recorded_lstart: str
+) -> bool:
+    current_lstart = get_ps_lstart(ps_bin, pid)
+    if not current_lstart or current_lstart != recorded_lstart:
+        return False
+    try:
+        return os.getpgid(pid) == pgid
+    except OSError:
+        return False
+
+
+def terminate_process_group(
+    pgid: int,
+    grace_sec: float = 3.0,
+    verify_identity: Optional[Tuple[int, str, str]] = None,
+) -> bool:
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return False
+
+    deadline = time.monotonic() + grace_sec
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.1)
+
+    if verify_identity is not None:
+        v_pid, v_ps_bin, v_lstart = verify_identity
+        if not _verify_live_pgid_identity(v_pid, pgid, v_ps_bin, v_lstart):
+            return True
+
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    return True
+
+
+def acquire_lock_with_deadline(lock_fd: int, deadline: float) -> bool:
+    waited = False
+    while True:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return waited
+        except BlockingIOError:
+            waited = True
+            if time.monotonic() >= deadline:
+                fail(
+                    "Timed out waiting for active writer lock on this review session.",
+                    code=1,
+                )
+            time.sleep(0.1)
+
+
+def validate_backend_and_isolation(backend: str, min_isolation: str) -> str:
+    if min_isolation not in ISOLATION_RANK:
+        fail(
+            f"Unsupported --min-isolation {min_isolation!r}; expected one of {', '.join(sorted(ISOLATION_RANK))}"
+        )
+    meta = VERIFIED_BACKENDS.get(backend)
+    if meta is None:
+        fail(
+            f"Backend {backend!r} is not admitted for read-only review. "
+            f"Admitted backends: {', '.join(sorted(VERIFIED_BACKENDS))}. "
+            "New backends must pass the Backend Admission Gate before claiming isolation."
+        )
+    level = meta["isolation_level"]
+    if ISOLATION_RANK[level] < ISOLATION_RANK[min_isolation]:
+        fail(
+            f"Backend {backend!r} isolation {level!r} does not satisfy --min-isolation {min_isolation!r}; refusing launch."
+        )
+    return level
+
+
+def build_codex_argv(
+    codex_bin: str,
+    resolved_cwd: str,
+    effort: str,
+    model: str,
+    skip_git_check: bool,
+    project_mcp_disables: List[str],
+    out_file: Path,
+    req_snapshot: Path,
+    thread_id: Optional[str],
+) -> List[str]:
+    argv: List[str] = [
+        codex_bin,
+        "exec",
+        "--strict-config",
+        "-C",
+        resolved_cwd,
+        "-s",
+        "read-only",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--disable",
+        "hooks",
+        "--disable",
+        "plugins",
+        "--disable",
+        "apps",
+        "--disable",
+        "skill_mcp_dependency_install",
+        "-m",
+        model,
+        "-c",
+        'approval_policy="never"',
+        "-c",
+        'approvals_reviewer="user"',
+        "-c",
+        f'model_reasoning_effort="{effort}"',
+    ]
+    argv.extend(project_mcp_disables)
+    if skip_git_check:
+        argv.append("--skip-git-repo-check")
+    argv.extend(["--json", "-o", str(out_file)])
+
+    if thread_id:
+        argv.extend(
+            [
+                "resume",
+                thread_id,
+                (
+                    f"Read {req_snapshot} for the follow-up review context and respond "
+                    "thoroughly without modifying any files."
+                ),
+            ]
+        )
+    else:
+        argv.append(
+            f"Read {req_snapshot} and complete the review task inside without modifying any files."
+        )
+    return argv
+
+
+def parse_jsonl_strict(events_file: Path) -> Tuple[Optional[str], int, int, List[str]]:
+    if not events_file.is_file():
+        return None, 0, 0, ["Missing JSONL events file."]
+    raw = events_file.read_bytes()
+    started_ids: List[str] = []
+    completed_count = 0
+    errors: List[str] = []
+
+    for lineno, bline in enumerate(raw.split(b"\n"), start=1):
+        line = bline.rstrip(b"\r").strip()
+        if not line:
+            continue
+        try:
+            evt = json.loads(line.decode("utf-8"))
+        except Exception as exc:
+            errors.append(f"Invalid JSONL at line {lineno}: {exc}")
+            continue
+        if not isinstance(evt, dict):
+            errors.append(f"Non-object JSONL record at line {lineno}")
+            continue
+        etype = evt.get("type")
+        if etype == "thread.started":
+            tid = evt.get("thread_id")
+            if isinstance(tid, str) and tid:
+                started_ids.append(tid)
+            else:
+                errors.append(f"Malformed thread.started at line {lineno}")
+        elif etype == "turn.completed":
+            completed_count += 1
+        elif etype in ("turn.failed", "error"):
+            msg = evt.get("message") or evt.get("error") or repr(evt)
+            errors.append(f"{etype}: {msg}")
+
+    unique_tid = started_ids[0] if len(started_ids) == 1 else None
+    if len(started_ids) > 1:
+        errors.append(f"Multiple thread.started events seen ({len(started_ids)})")
+    return unique_tid, len(started_ids), completed_count, errors
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    isolation_level = validate_backend_and_isolation(args.backend, args.min_isolation)
+    if args.effort not in ALLOWED_EFFORTS:
+        fail(f"Invalid --effort {args.effort!r}")
+    if not MODEL_RE.match(args.model):
+        fail(f"Invalid --model {args.model!r}")
+    if args.timeout < 1 or args.timeout > 7200:
+        fail("--timeout must be between 1 and 7200 seconds")
+
+    cwd_path = Path(args.cwd)
+    if not cwd_path.is_dir():
+        fail(f"--cwd directory does not exist: {args.cwd}")
+    resolved_cwd = os.path.realpath(str(cwd_path))
+    req_content = read_regular_utf8_no_symlink(args.req)
+
+    codex_bin = resolve_system_binary("codex", "EXT_REVIEW_CODEX_BIN")
+    git_bin = resolve_system_binary("git", "EXT_REVIEW_GIT_BIN")
+    ps_bin = resolve_system_binary("ps", "EXT_REVIEW_PS_BIN")
+
+    clean_env = build_clean_env()
+    skip_git_check = not is_git_worktree(git_bin, resolved_cwd, clean_env)
+    deadline = time.monotonic() + args.timeout
+    check_review_objects(
+        git_bin, args.review_base, args.review_tree, resolved_cwd, clean_env, deadline
+    )
+
+    review_inputs = {
+        "backend": args.backend,
+        "isolation_level": isolation_level,
+        "request_sha256": hashlib.sha256(req_content.encode("utf-8")).hexdigest(),
+        "require_verdict": args.require_verdict,
+        "review_base": args.review_base,
+        "review_tree": args.review_tree,
+        "model": args.model,
+        "effort": args.effort,
+    }
+    if args.review_tree:
+        req_content = (
+            "# Immutable Git review target\n"
+            "Inspect the exact Git objects below for code, callers, and line numbers. "
+            "The live worktree, index, and prior turns may represent other revisions.\n"
+            f"git {' '.join(REVIEW_DIFF_ARGS)} {args.review_base} {args.review_tree} --\n"
+            "Keep comparisons repository-wide with --no-relative and no limiting pathspec.\n"
+            f"Read candidate files with git --no-lazy-fetch --no-replace-objects show '{args.review_tree}:path/to/file'.\n\n"
+            + req_content
+        )
+    project_mcp_disables = find_project_mcp_disables(resolved_cwd)
+
+    root = resolve_state_root(git_bin, resolved_cwd, clean_env)
+    bkey = compute_binding_key(args.session, resolved_cwd)
+    bdir = root / bkey
+    state_path = bdir / "state.json"
+
+    if args.dry_run:
+        existing_state = load_json_if_exists(state_path) if bdir.exists() else {}
+        expected_tid = None if args.reset_thread else existing_state.get("thread_id")
+        next_round = (
+            1
+            if (args.reset_thread or not expected_tid)
+            else int(existing_state.get("completed_rounds", 0)) + 1
+        )
+        preview_dir = bdir / "attempts" / "dry-run-preview"
+        argv = build_codex_argv(
+            codex_bin=codex_bin,
+            resolved_cwd=resolved_cwd,
+            effort=args.effort,
+            model=args.model,
+            skip_git_check=skip_git_check,
+            project_mcp_disables=project_mcp_disables,
+            out_file=preview_dir / "out.md",
+            req_snapshot=preview_dir / "req.md",
+            thread_id=expected_tid,
+        )
+        print(
+            json.dumps(
+                {
+                    "status": "dry_run",
+                    "session": args.session,
+                    **review_inputs,
+                    "mode": "resume" if expected_tid else "start",
+                    "binding_dir": str(bdir),
+                    "cwd": resolved_cwd,
+                    "skip_git_repo_check": skip_git_check,
+                    "project_mcp_disables": project_mcp_disables,
+                    "expected_thread_id": expected_tid,
+                    "round": next_round,
+                    "gate_failures": [],
+                    "argv": argv,
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    ensure_private_dir(root)
+    ensure_private_dir(bdir)
+    attempts_root = bdir / "attempts"
+    ensure_private_dir(attempts_root)
+
+    lock_path = bdir / "writer.lock"
+    if lock_path.is_symlink():
+        fail(f"Refusing symlink lock file: {lock_path}")
+    lock_fd = os.open(
+        str(lock_path),
+        os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
+    proc: Optional[subprocess.Popen] = None  # type: ignore[type-arg]
+    running_path = bdir / "running.json"
+
+    try:
+        waited_lock = acquire_lock_with_deadline(lock_fd, deadline)
+        state = load_json_if_exists(state_path)
+        completed_map = state.get("completed_turns")
+        if not isinstance(completed_map, dict):
+            completed_map = {}
+
+        turn_key = str(args.turn_key) if args.turn_key is not None else None
+        if (
+            turn_key is not None
+            and not args.force
+            and not args.reset_thread
+            and turn_key in completed_map
+        ):
+            if args.require_verdict and args.review_tree is None:
+                fail(
+                    "Unbound verdicts cannot be reused for mutable documents; use a new --turn-key or --force"
+                )
+            cached = completed_map[turn_key]
+            if not isinstance(cached, dict) or any(
+                key not in cached or cached[key] != value
+                for key, value in review_inputs.items()
+            ):
+                fail(
+                    "--turn-key already has a result for different or unverified inputs; use a new --turn-key or --force"
+                )
+            cached_out = cached.get("output_file")
+            expected_out_sha = cached.get("output_sha256")
+            if (
+                isinstance(cached_out, str)
+                and isinstance(expected_out_sha, str)
+                and not Path(cached_out).is_symlink()
+                and Path(cached_out).is_file()
+            ):
+                cached_text = Path(cached_out).read_text(
+                    encoding="utf-8", errors="replace"
+                )
+                actual_out_sha = hashlib.sha256(
+                    cached_text.encode("utf-8")
+                ).hexdigest()
+                if actual_out_sha != expected_out_sha:
+                    fail(
+                        "Cached review output digest mismatch; refusing to reuse tampered/modified output"
+                    )
+                if args.require_verdict:
+                    observed_verdict = {
+                        "Verdict: LGTM": "LGTM",
+                        "Verdict: Changes Requested": "Changes Requested",
+                    }.get(cached_text.partition("\n")[0].rstrip("\r"))
+                    if observed_verdict != cached.get("verdict"):
+                        fail(
+                            "Cached review output verdict disagrees with stored receipt; refusing reuse"
+                        )
+                mirrored = sync_caller_out_file(args.out, cached_text)
+                reply = dict(cached)
+                reply["status"] = "deduplicated"
+                reply["waited_on_writer_lock"] = waited_lock
+                reply["turn_key"] = turn_key
+                reply["gate_failures"] = []
+                if mirrored:
+                    reply["caller_out_file"] = mirrored
+                if len(cached_text) <= 24000:
+                    reply["review_text"] = cached_text
+                print(json.dumps(reply, indent=2))
+                return 0
+            fail(
+                "Cached output artifact is missing or lacks verified output_sha256; use --force to re-run"
+            )
+
+        generation = int(state.get("generation", 1))
+        if args.reset_thread and state.get("thread_id"):
+            generation += 1
+        expected_tid = None if args.reset_thread else state.get("thread_id")
+        next_round = (
+            1
+            if (args.reset_thread or not expected_tid)
+            else int(state.get("completed_rounds", 0)) + 1
+        )
+
+        run_id = f"g{generation}-r{next_round}-{int(time.time() * 1000)}-{os.getpid()}"
+        attempt_dir = attempts_root / run_id
+        attempt_dir.mkdir(mode=0o700, exist_ok=False)
+
+        req_snapshot = attempt_dir / "req.md"
+        out_file = attempt_dir / "out.md"
+        events_file = attempt_dir / "events.jsonl"
+        stderr_file = attempt_dir / "stderr.log"
+        write_exclusive_file(req_snapshot, req_content)
+
+        argv = build_codex_argv(
+            codex_bin=codex_bin,
+            resolved_cwd=resolved_cwd,
+            effort=args.effort,
+            model=args.model,
+            skip_git_check=skip_git_check,
+            project_mcp_disables=project_mcp_disables,
+            out_file=out_file,
+            req_snapshot=req_snapshot,
+            thread_id=expected_tid,
+        )
+
+        started_wall = time.time()
+        timed_out = False
+        rc = -1
+        with events_file.open("xb") as out_fh, stderr_file.open("xb") as err_fh:
+            proc = subprocess.Popen(
+                argv,
+                cwd=resolved_cwd,
+                env=clean_env,
+                stdin=subprocess.DEVNULL,
+                stdout=out_fh,
+                stderr=err_fh,
+                start_new_session=True,
+            )
+            lstart = get_ps_lstart(ps_bin, proc.pid)
+            atomic_write_json(
+                running_path,
+                {
+                    "run_id": run_id,
+                    "pid": proc.pid,
+                    "pgid": proc.pid,
+                    "ps_lstart": lstart,
+                    "started_at": started_wall,
+                    "round": next_round,
+                    "mode": "resume" if expected_tid else "start",
+                    "expected_thread_id": expected_tid,
+                    "attempt_dir": str(attempt_dir),
+                },
+            )
+            remaining = max(0.5, deadline - time.monotonic())
+            try:
+                rc = proc.wait(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                # Leader is still unreaped here, so its PID/PGID cannot be recycled.
+                terminate_process_group(proc.pid)
+                rc = proc.wait()
+            finally:
+                # Only signal process group if leader is still unreaped; once reaped,
+                # numeric PGID could be recycled by the OS.
+                if proc is not None and proc.poll() is None:
+                    terminate_process_group(proc.pid, grace_sec=1.0)
+                    try:
+                        proc.wait(timeout=2)
+                    except Exception:
+                        pass
+                if running_path.exists():
+                    running_path.unlink()
+                proc = None
+
+        elapsed = round(time.time() - started_wall, 2)
+        actual_tid, started_cnt, completed_cnt, evt_errors = parse_jsonl_strict(
+            events_file
+        )
+
+        gate_failures: List[str] = []
+        if timed_out:
+            gate_failures.append(f"Timed out after {args.timeout}s wall-clock budget")
+        if rc != 0:
+            gate_failures.append(f"Exit code {rc} != 0")
+        if started_cnt != 1 or not actual_tid:
+            gate_failures.append("Expected exactly one thread.started ID in JSONL")
+        elif expected_tid and actual_tid != expected_tid:
+            gate_failures.append(
+                f"Thread ID mismatch on resume: expected {expected_tid}, got {actual_tid}"
+            )
+        if completed_cnt != 1:
+            gate_failures.append(
+                f"Expected exactly one turn.completed event, saw {completed_cnt}"
+            )
+        if evt_errors:
+            gate_failures.extend(evt_errors)
+
+        out_text = ""
+        verdict = None
+        if not out_file.is_file() or out_file.is_symlink():
+            gate_failures.append("Output file (-o) is missing")
+        else:
+            out_text = out_file.read_text(encoding="utf-8", errors="replace")
+            if not out_text.lstrip():
+                gate_failures.append("Output file (-o) contains only whitespace")
+            elif args.require_verdict:
+                verdict = {
+                    "Verdict: LGTM": "LGTM",
+                    "Verdict: Changes Requested": "Changes Requested",
+                }.get(out_text.partition("\n")[0].rstrip("\r"))
+                if verdict is None:
+                    gate_failures.append(
+                        "Expected first line 'Verdict: LGTM' or 'Verdict: Changes Requested'"
+                    )
+
+        if gate_failures:
+            stderr_tail = ""
+            if stderr_file.is_file():
+                lines = stderr_file.read_text(
+                    encoding="utf-8", errors="replace"
+                ).split("\n")
+                stderr_tail = "\n".join(lines[-20:])
+            sys.stderr.write(
+                json.dumps(
+                    {
+                        "status": "error",
+                        "run_id": run_id,
+                        "session": args.session,
+                        "backend": args.backend,
+                        "model": args.model,
+                        "isolation_level": isolation_level,
+                        "gate_failures": gate_failures,
+                        "round_attempted": next_round,
+                        "expected_thread_id": expected_tid,
+                        "observed_thread_id": actual_tid,
+                        "elapsed_sec": elapsed,
+                        "attempt_dir": str(attempt_dir),
+                        "stderr_tail": stderr_tail,
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
+            return 1
+
+        result_record: Dict[str, Any] = {
+            "run_id": run_id,
+            "mode": "resume" if expected_tid else "start",
+            "session": args.session,
+            "cwd": resolved_cwd,
+            "generation": generation,
+            "thread_id": actual_tid,
+            "round": next_round,
+            **review_inputs,
+            "verdict": verdict,
+            "gate_failures": [],
+            "elapsed_sec": elapsed,
+            "char_count": len(out_text),
+            "line_count": len(out_text.split("\n")),
+            "output_file": str(out_file),
+            "output_sha256": hashlib.sha256(out_text.encode("utf-8")).hexdigest(),
+            "events_file": str(events_file),
+            "completed_at": time.time(),
+        }
+
+        if args.reset_thread:
+            completed_map = {}
+        if turn_key is not None:
+            completed_map[turn_key] = result_record
+
+        new_state: Dict[str, Any] = {
+            "session": args.session,
+            "cwd": resolved_cwd,
+            "generation": generation,
+            "thread_id": actual_tid,
+            "completed_rounds": next_round,
+            "completed_turns": completed_map,
+            "last_result": result_record,
+            "updated_at": time.time(),
+        }
+        atomic_write_json(state_path, new_state)
+
+        mirrored_out = sync_caller_out_file(args.out, out_text)
+        out_payload = dict(result_record)
+        out_payload["status"] = "ok"
+        out_payload["waited_on_writer_lock"] = waited_lock
+        if mirrored_out:
+            out_payload["caller_out_file"] = mirrored_out
+        if len(out_text) <= 24000:
+            out_payload["review_text"] = out_text
+        print(json.dumps(out_payload, indent=2))
+        return 0
+    finally:
+        if proc is not None:
+            if proc.poll() is None:
+                terminate_process_group(proc.pid, grace_sec=1.0)
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
+            if running_path.exists():
+                try:
+                    running_path.unlink()
+                except OSError:
+                    pass
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
+
+
+def probe_lock_held(lock_path: Path) -> bool:
+    if not lock_path.is_file() or lock_path.is_symlink():
+        return False
+    try:
+        fd = os.open(str(lock_path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    resolved_cwd = os.path.realpath(args.cwd)
+    git_bin = resolve_system_binary("git", "EXT_REVIEW_GIT_BIN")
+    clean_env = build_clean_env()
+    root = resolve_state_root(git_bin, resolved_cwd, clean_env)
+    bkey = compute_binding_key(args.session, resolved_cwd)
+    bdir = root / bkey
+    if not bdir.is_dir() or bdir.is_symlink():
+        print(
+            json.dumps(
+                {
+                    "binding_dir": str(bdir),
+                    "cwd": resolved_cwd,
+                    "session": args.session,
+                    "status": "uninitialized",
+                    "writer_lock_active": False,
+                    "running": None,
+                    "state": None,
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    validate_owned_dir(bdir)
+    locked = probe_lock_held(bdir / "writer.lock")
+    running = load_json_if_exists(bdir / "running.json")
+    state = load_json_if_exists(bdir / "state.json")
+
+    if locked and running:
+        run_status = "running"
+    elif locked and not running:
+        run_status = "lock_held_initializing_or_cleaning_up"
+    elif (not locked) and running:
+        run_status = "idle_with_stale_running_marker"
+    else:
+        run_status = "idle"
+
+    print(
+        json.dumps(
+            {
+                "binding_dir": str(bdir),
+                "cwd": resolved_cwd,
+                "session": args.session,
+                "status": run_status,
+                "writer_lock_active": locked,
+                "running": running or None,
+                "state": state or None,
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def cmd_cancel(args: argparse.Namespace) -> int:
+    resolved_cwd = os.path.realpath(args.cwd)
+    git_bin = resolve_system_binary("git", "EXT_REVIEW_GIT_BIN")
+    ps_bin = resolve_system_binary("ps", "EXT_REVIEW_PS_BIN")
+    clean_env = build_clean_env()
+    root = resolve_state_root(git_bin, resolved_cwd, clean_env)
+    bkey = compute_binding_key(args.session, resolved_cwd)
+    bdir = root / bkey
+    if not bdir.is_dir() or bdir.is_symlink():
+        print(json.dumps({"status": "idle", "binding_dir": str(bdir)}, indent=2))
+        return 0
+
+    validate_owned_dir(bdir)
+    locked = probe_lock_held(bdir / "writer.lock")
+    running = load_json_if_exists(bdir / "running.json")
+    if not locked or not running:
+        print(
+            json.dumps(
+                {
+                    "status": "not_running",
+                    "writer_lock_active": locked,
+                    "binding_dir": str(bdir),
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    if args.run_id and running.get("run_id") != args.run_id:
+        fail(
+            f"Active run_id {running.get('run_id')!r} does not match requested --run-id {args.run_id!r}",
+            code=1,
+        )
+
+    pid = running.get("pid")
+    pgid = running.get("pgid")
+    recorded_lstart = running.get("ps_lstart")
+    recorded_run_id = running.get("run_id")
+    if not isinstance(pid, int) or not isinstance(pgid, int):
+        fail("Malformed running.json PID/PGID metadata", code=1)
+    if not isinstance(recorded_lstart, str) or not recorded_lstart.strip():
+        fail(
+            f"Refusing to signal PID {pid}: missing recorded ps_lstart identity in running.json",
+            code=1,
+        )
+
+    current_lstart = get_ps_lstart(ps_bin, pid)
+    if not current_lstart:
+        fail(
+            f"Refusing to signal PID {pid}: could not positively verify live process start time",
+            code=1,
+        )
+    if current_lstart != recorded_lstart:
+        fail(
+            f"Refusing to signal PID {pid}: process start time changed ({current_lstart!r} != {recorded_lstart!r})",
+            code=1,
+        )
+    try:
+        actual_pgid = os.getpgid(pid)
+    except OSError as exc:
+        fail(f"Refusing to signal PID {pid}: process group lookup failed ({exc})", code=1)
+    if actual_pgid != pgid:
+        fail(
+            f"Refusing to signal PID {pid}: live PGID {actual_pgid} != recorded PGID {pgid}",
+            code=1,
+        )
+    # Re-verify writer lock and active marker right before signaling to close TOCTOU window
+    if not probe_lock_held(bdir / "writer.lock"):
+        print(json.dumps({"status": "not_running", "binding_dir": str(bdir)}, indent=2))
+        return 0
+    latest_running = load_json_if_exists(bdir / "running.json")
+    if latest_running.get("run_id") != recorded_run_id:
+        fail("Active run changed during cancel verification; refusing to signal", code=1)
+
+    signaled = terminate_process_group(
+        pgid,
+        grace_sec=3.0,
+        verify_identity=(pid, ps_bin, recorded_lstart),
+    )
+    print(
+        json.dumps(
+            {
+                "status": "cancelled" if signaled else "already_exited",
+                "run_id": running.get("run_id"),
+                "pgid": pgid,
+                "binding_dir": str(bdir),
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Hardened, harness-agnostic read-only external review runner (prod-skills)."
+    )
+    sub = parser.add_subparsers(dest="subcmd", required=True)
+
+    p_run = sub.add_parser("run", help="Start or resume a stateful read-only review")
+    p_run.add_argument("--session", required=True, help="Logical review session identifier")
+    p_run.add_argument("--cwd", required=True, help="Target repository or worktree directory")
+    p_run.add_argument("--req", required=True, help="Path to regular UTF-8 request file")
+    p_run.add_argument("--backend", default="codex", help="External reviewer backend (default: codex)")
+    p_run.add_argument(
+        "--min-isolation",
+        default="os_readonly_sandbox",
+        help="Minimum required isolation level (default: os_readonly_sandbox)",
+    )
+    p_run.add_argument(
+        "--model",
+        default=os.environ.get("EXT_REVIEW_DEFAULT_MODEL", DEFAULT_MODEL),
+        help=f"Reviewer model name (default: {DEFAULT_MODEL})",
+    )
+    p_run.add_argument(
+        "--effort",
+        default="high",
+        choices=ALLOWED_EFFORTS,
+        help="Reasoning effort (default: high)",
+    )
+    p_run.add_argument("--review-base", help="Full commit OID for a Git review (requires --review-tree)")
+    p_run.add_argument("--review-tree", help="Full candidate tree OID for a Git review (requires --review-base)")
+    p_run.add_argument("--turn-key", default=None, help="Optional idempotency key for input-bound deduplication")
+    p_run.add_argument("--out", default=None, help="Optional path to mirror verified review output")
+    p_run.add_argument("--timeout", type=int, default=900, help="Total queue+run wall-clock budget in seconds")
+    p_run.add_argument(
+        "--require-verdict",
+        action="store_true",
+        help="Require first line 'Verdict: LGTM' or 'Verdict: Changes Requested'",
+    )
+    p_run.add_argument("--reset-thread", action="store_true", help="Start a new reviewer thread generation")
+    p_run.add_argument("--force", action="store_true", help="Re-run even if --turn-key has a cached result")
+    p_run.add_argument("--dry-run", action="store_true", help="Pure side-effect-free validation and argv preview")
+
+    p_status = sub.add_parser("status", help="Read-only inspection of binding and active run")
+    p_status.add_argument("--session", required=True)
+    p_status.add_argument("--cwd", required=True)
+
+    p_cancel = sub.add_parser("cancel", help="Safely cancel an active run verified by ps lstart/run_id")
+    p_cancel.add_argument("--session", required=True)
+    p_cancel.add_argument("--cwd", required=True)
+    p_cancel.add_argument("--run-id", default=None)
+
+    ns = parser.parse_args()
+    if ns.subcmd == "run":
+        return cmd_run(ns)
+    if ns.subcmd == "status":
+        return cmd_status(ns)
+    if ns.subcmd == "cancel":
+        return cmd_cancel(ns)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

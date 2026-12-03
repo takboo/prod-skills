@@ -1,0 +1,16 @@
+{
+  "name": "prod-skills",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Production-grade, harness-agnostic Agent Skills for long-lived repositories: EGM docs, repro-first fixes, verification matrices, AST invariants, and circuit-broken external review.",
+  "scripts": {
+    "test": "npm run test:py && npm run test:js",
+    "test:py": "python3 -m unittest discover -s tests -p 'test_*.py' -v",
+    "test:docs": "node --test tests/test_check_docs.mjs",
+    "test:js": "node --test tests/test_check_docs.mjs tests/test_check_invariants.mjs"
+  },
+  "devDependencies": {
+    "@babel/parser": "^7.28.0"
+  }
+}

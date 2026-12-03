@@ -1,0 +1,26 @@
+# Verification Workflow & Evidence Matrix
+
+## Evidence Levels
+
+| Level | What It Proves | What It Cannot Prove |
+| :--- | :--- | :--- |
+| **Local Behavioral** | Implementation behavior under specified inputs and failure modes | Real external services, browser rendering, or production infra |
+| **Browser E2E** | Real frontend-to-backend flows in a browser | Real external infra or non-mocked downstream devices |
+| **Real Integration** | Actual behavior on the named target environment / dependency | Other environments, scales, or untested failure modes |
+| **Human Acceptance** | Recorded user task walkthrough | Unrecorded scope or unverified edge cases |
+
+## Change-Surface Verification Matrix
+
+Register ONLY commands that exist and pass in this repository. Take the union of all rows matching touched files and callers.
+
+| Change Surface | Mandatory Commands | Key Failure Assertions | Evidence Level |
+| :--- | :--- | :--- | :--- |
+| Documentation (`docs/`, `**/README.md`) | `<doc-check command, e.g. node scripts/check-docs.mjs>` | Zero dead local links, valid `#anchor` headings, non-empty module `README.md`, zero orphan RFCs | Local Behavioral |
+| Core Application (`<src/>`) | `<test command>` | `<critical contract, auth, and migration failure assertions>` | Local Behavioral |
+
+## Definition of Done
+
+- Failing repro recorded before fix (for bugfixes); minimal root-cause diff.
+- All matched matrix commands pass against the exact candidate tree (isolated checkout or proven zero-diff working tree).
+- Temporary test artifacts cleaned up; touched L1 `README.md` and this matrix updated in the same commit; completed L2 plan deleted.
+- Explicit unverified scope reported honestly when higher evidence levels were not run.

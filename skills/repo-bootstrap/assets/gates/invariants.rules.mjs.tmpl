@@ -1,0 +1,31 @@
+import {
+  createNoAsyncInSyncTxRule,
+  createNoDestructiveSqlRule,
+  noInsecureTlsRule,
+  noNonportablePgidKillRule,
+} from "./check-invariants.mjs";
+
+export const INCLUDE_DIRS = ["src", "scripts"];
+
+// Register your repository's production tables here.
+export const PROD_TABLES = [
+  // "users",
+  // "orders",
+];
+
+// Explicit allowlist of reviewed lossless rebuild migrations:
+// [{ file: "src/db/migrate.ts", sql: "CREATE TABLE ...; DROP TABLE ...;" }]
+export const REVIEWED_MIGRATIONS = [];
+
+export const RULES = [
+  noInsecureTlsRule,
+  noNonportablePgidKillRule,
+  createNoDestructiveSqlRule({
+    prodTables: PROD_TABLES,
+    reviewedMigrations: REVIEWED_MIGRATIONS,
+  }),
+  createNoAsyncInSyncTxRule({
+    txHelpers: ["atomic"],
+  }),
+  // Add project-specific rules here: ({ rel, ast, report, helpers }) => { ... }
+];

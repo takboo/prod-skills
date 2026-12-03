@@ -1,0 +1,661 @@
+#!/usr/bin/python3 -I
+"""Deterministic MECE delivery-gate outcome evaluator (prod-skills).
+
+Single-file Python 3 stdlib evaluator implementing the Priority 1 -> 2 -> 3 ->
+else fallback policy, Repro-Before-Patch 4-state triage checks, original
+severity enforcement, Changes Requested finding completeness checks, and hard
+circuit breakers (`MAX_FIX_ROUNDS = 2`, gross churn trigger `> 150`, and
+`REVERT_ON_REGRESSION`).
+"""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+from typing import Any, Dict, List, Optional, Tuple
+
+ISOLATION_RANK: Dict[str, int] = {
+    "tool_allowlist_readonly": 1,
+    "os_readonly_sandbox": 2,
+}
+VALID_TRIAGES = frozenset(
+    {
+        "PROVEN_BUG",
+        "DISPROVEN_OR_OUT_OF_SCOPE",
+        "UNVERIFIED_RISK_OR_TRADEOFF",
+        "NIT_OR_STYLE",
+    }
+)
+HIGH_SEVERITIES = frozenset({"P0", "P1"})
+LOW_SEVERITIES = frozenset({"P2", "Question"})
+VALID_SEVERITIES = HIGH_SEVERITIES | LOW_SEVERITIES
+VALID_VERDICTS = frozenset({"LGTM", "Changes Requested"})
+VALID_RECEIPT_STATUSES = frozenset({"ok", "deduplicated"})
+
+HARD_MAX_FIX_ROUNDS = 2
+HARD_SCOPE_CHURN_THRESHOLD = 150
+
+# Matches canonical finding list lines like:
+#   - [F1] [P1 Major] ...
+#   1. **[F-2] [P0 Blocker]** ...
+#   - **[P2 Minor]** ...
+FINDING_LINE_RE = re.compile(
+    r"^\s*(?:[-*+]|\d+[.)])\s*(?:\*\*)?"
+    r"(?:\[(?P<fid>[A-Za-z0-9._-]+)\]\s*)?"
+    r"\[(?P<sev>P0|P1|P2|Question)(?:\s+[^\]]*)?\]",
+    re.MULTILINE,
+)
+ANY_SEVERITY_MARKER_RE = re.compile(r"\[(?:P0|P1|P2|Question)(?:\s+[^\]]*)?\]")
+RESOLVED_TAG_RE = re.compile(
+    r"(?:(?:\*\*Resolved\*\*)|(?:(?:—|--|-|:)\s*Resolved\b)|(?:\[Status:\s*Resolved\]))",
+    re.IGNORECASE,
+)
+OPEN_TAG_RE = re.compile(
+    r"(?:(?:\*\*Still Open\*\*)|(?:\bStill Open\b)|(?:\[Status:\s*(?:Still Open|Open)\])|(?:\bDisagree\b))",
+    re.IGNORECASE,
+)
+
+
+def _indent_width(line: str) -> int:
+    width = 0
+    for ch in line:
+        if ch == " ":
+            width += 1
+        elif ch == "\t":
+            width += 4 - (width % 4)
+        else:
+            break
+    return width
+
+
+def strip_fenced_code_blocks(text: str) -> str:
+    """Strip CommonMark fenced code blocks while respecting list-item boundaries."""
+    out: List[str] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    fence_list_indent = 0
+    active_list_indent = 0
+
+    for line in text.splitlines():
+        is_blank = not line.strip()
+        indent = _indent_width(line)
+
+        if in_fence:
+            if fence_list_indent > 0 and not is_blank and indent < fence_list_indent:
+                # List item ended; fall through and process this line as visible Markdown
+                in_fence = False
+                fence_list_indent = 0
+                active_list_indent = 0
+            else:
+                rest = line[fence_list_indent:] if fence_list_indent > 0 and len(line) >= fence_list_indent else line
+                close_m = re.match(r"^ {0,3}(`{3,}|~{3,})[ \t]*$", rest)
+                if (
+                    close_m
+                    and close_m.group(1)[0] == fence_char
+                    and len(close_m.group(1)) >= fence_len
+                ):
+                    in_fence = False
+                    fence_list_indent = 0
+                out.append("")
+                continue
+
+        # Track list item indentation
+        list_m = re.match(r"^ {0,3}(?:[-+*]|\d+[.)])[ \t]+", line)
+        if list_m:
+            active_list_indent = len(list_m.group(0).expandtabs(4))
+            after_list = line[list_m.end():]
+            open_in_list = re.match(r"^ {0,3}(`{3,}|~{3,})", after_list)
+            if open_in_list:
+                rest = after_list[open_in_list.end():]
+                if not (open_in_list.group(1)[0] == "`" and "`" in rest):
+                    in_fence = True
+                    fence_char = open_in_list.group(1)[0]
+                    fence_len = len(open_in_list.group(1))
+                    fence_list_indent = active_list_indent
+                    out.append("")
+                    continue
+            out.append(line)
+            continue
+
+        if not is_blank and indent < active_list_indent:
+            active_list_indent = 0
+
+        if active_list_indent > 0 and indent >= active_list_indent and indent <= active_list_indent + 3:
+            sub = line.lstrip(" \t")
+            open_sub = re.match(r"^(`{3,}|~{3,})", sub)
+            if open_sub:
+                rest = sub[open_sub.end():]
+                if not (open_sub.group(1)[0] == "`" and "`" in rest):
+                    in_fence = True
+                    fence_char = open_sub.group(1)[0]
+                    fence_len = len(open_sub.group(1))
+                    fence_list_indent = active_list_indent
+                    out.append("")
+                    continue
+
+        open_top = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        if open_top:
+            rest = line[open_top.end():]
+            if not (open_top.group(1)[0] == "`" and "`" in rest):
+                in_fence = True
+                fence_char = open_top.group(1)[0]
+                fence_len = len(open_top.group(1))
+                fence_list_indent = 0
+                out.append("")
+                continue
+
+        out.append(line)
+    return "\n".join(out)
+
+
+def verify_receipt_artifacts(receipt: Dict[str, Any]) -> Tuple[Optional[str], List[str]]:
+    """Verify declared output_file and/or output_sha256 regardless of findings format."""
+    expected_sha = receipt.get("output_sha256")
+    inline_text = receipt.get("review_text")
+    out_file = receipt.get("output_file")
+    errors: List[str] = []
+    verified_text: Optional[str] = None
+
+    if isinstance(inline_text, str):
+        verified_text = inline_text
+        if isinstance(expected_sha, str) and expected_sha.strip():
+            actual_sha = hashlib.sha256(inline_text.encode("utf-8")).hexdigest()
+            if actual_sha != expected_sha:
+                errors.append(
+                    "REVIEWER_GAP: inline review_text does not match receipt output_sha256"
+                )
+
+    if isinstance(out_file, str) and out_file.strip():
+        p = Path(out_file)
+        if p.is_symlink() or not p.is_file():
+            errors.append(
+                f"REVIEWER_GAP: file-backed output_file missing or symlink: {out_file}"
+            )
+        elif not isinstance(expected_sha, str) or not expected_sha.strip():
+            errors.append(
+                "REVIEWER_GAP: file-backed receipt missing required output_sha256 digest"
+            )
+        else:
+            file_text = p.read_text(encoding="utf-8", errors="replace")
+            actual_file_sha = hashlib.sha256(file_text.encode("utf-8")).hexdigest()
+            if actual_file_sha != expected_sha:
+                errors.append(
+                    "REVIEWER_GAP: file-backed output_file digest does not match receipt output_sha256"
+                )
+            elif verified_text is None:
+                verified_text = file_text
+
+    if verified_text is None and not isinstance(receipt.get("findings"), list) and not errors:
+        errors.append("REVIEWER_GAP: receipt missing both review_text and output_file")
+
+    return verified_text, errors
+
+
+def parse_findings_from_receipt(
+    receipt: Dict[str, Any], verified_text: Optional[str]
+) -> Tuple[List[Dict[str, str]], List[str]]:
+    """Extract structured findings `(finding_id, original_severity, receipt_status)` from a receipt.
+
+    Rejects unparsed severity markers outside CommonMark fenced code blocks and
+    rejects conflicting status tags (`Resolved` + `Still Open`) on the same line.
+    """
+    explicit = receipt.get("findings")
+    if isinstance(explicit, list):
+        parsed: List[Dict[str, str]] = []
+        for item in explicit:
+            if not isinstance(item, dict):
+                return [], ["REVIEWER_GAP: malformed entry in receipt.findings"]
+            fid = item.get("finding_id")
+            sev = item.get("original_severity")
+            rstatus = item.get("status", "open")
+            if (
+                isinstance(fid, str)
+                and fid.strip()
+                and isinstance(sev, str)
+                and sev in VALID_SEVERITIES
+                and rstatus in ("open", "resolved")
+            ):
+                parsed.append(
+                    {
+                        "finding_id": fid.strip(),
+                        "original_severity": sev,
+                        "receipt_status": rstatus,
+                    }
+                )
+            else:
+                return [], ["REVIEWER_GAP: invalid entry in receipt.findings"]
+        return parsed, []
+
+    if not isinstance(verified_text, str):
+        return [], []
+
+    body_lines = verified_text.splitlines()[1:]
+    body = strip_fenced_code_blocks("\n".join(body_lines))
+    if not body.strip():
+        return [], []
+
+    results: List[Dict[str, str]] = []
+    parse_errors: List[str] = []
+    round_num = receipt.get("round", 1)
+    idx = 0
+    for lineno, line in enumerate(body.splitlines(), start=2):
+        line_match = FINDING_LINE_RE.match(line)
+        markers = ANY_SEVERITY_MARKER_RE.findall(line)
+        if line_match:
+            idx += 1
+            fid = line_match.group("fid") or f"R{round_num}-F{idx}"
+            sev = line_match.group("sev")
+            has_resolved = bool(RESOLVED_TAG_RE.search(line))
+            has_open = bool(OPEN_TAG_RE.search(line))
+            if has_resolved and has_open:
+                parse_errors.append(
+                    f"REVIEWER_GAP: conflicting status markers (Resolved + Still Open/Disagree) on line {lineno} for {fid!r}"
+                )
+                rstatus = "open"
+            elif has_resolved:
+                rstatus = "resolved"
+            else:
+                rstatus = "open"
+            results.append(
+                {
+                    "finding_id": fid,
+                    "original_severity": sev,
+                    "receipt_status": rstatus,
+                }
+            )
+            if len(markers) > 1:
+                parse_errors.append(
+                    f"REVIEWER_GAP: multiple severity markers on line {lineno} ({markers}); each finding must be its own canonical list item"
+                )
+        elif markers:
+            parse_errors.append(
+                f"REVIEWER_GAP: unparsed severity marker {markers[0]!r} on line {lineno} outside canonical finding format"
+            )
+    return results, parse_errors
+
+
+def is_valid_human_signoff(
+    signoff: Any, finding_id: str, final_tree: str
+) -> bool:
+    if not isinstance(signoff, dict):
+        return False
+    return (
+        signoff.get("finding_id") == finding_id
+        and signoff.get("tree") == final_tree
+        and isinstance(signoff.get("signer"), str)
+        and bool(signoff["signer"].strip())
+        and isinstance(signoff.get("timestamp"), str)
+        and bool(signoff["timestamp"].strip())
+        and isinstance(signoff.get("rationale"), str)
+        and bool(signoff["rationale"].strip())
+    )
+
+
+def validate_receipt(
+    record: Dict[str, Any],
+    receipt: Dict[str, Any],
+    min_isolation: str,
+) -> Tuple[List[str], List[Dict[str, str]]]:
+    reasons: List[str] = []
+    parsed_findings: List[Dict[str, str]] = []
+
+    if not isinstance(receipt, dict):
+        return ["REVIEWER_GAP: missing receipt"], []
+
+    status = receipt.get("status")
+    if status not in VALID_RECEIPT_STATUSES:
+        reasons.append(f"REVIEWER_GAP: invalid receipt status {status!r}")
+
+    verdict = receipt.get("verdict")
+    if verdict not in VALID_VERDICTS:
+        reasons.append(f"REVIEWER_GAP: missing or invalid formal verdict {verdict!r}")
+
+    gate_failures = receipt.get("gate_failures")
+    if gate_failures:
+        reasons.append(f"REVIEWER_GAP: receipt reported gate_failures: {gate_failures}")
+
+    final_base = record.get("final_base")
+    final_tree = record.get("final_tree")
+    if not final_base or receipt.get("review_base") != final_base:
+        reasons.append("REVIEWER_GAP: receipt review_base does not match final_base")
+    if not final_tree or receipt.get("review_tree") != final_tree:
+        reasons.append("REVIEWER_GAP: receipt review_tree does not match final_tree")
+
+    expected_req_hash = record.get("expected_request_sha256")
+    if expected_req_hash and receipt.get("request_sha256") != expected_req_hash:
+        reasons.append("REVIEWER_GAP: receipt request_sha256 mismatch")
+
+    isolation = receipt.get("isolation_level")
+    if (
+        isolation not in ISOLATION_RANK
+        or min_isolation not in ISOLATION_RANK
+        or ISOLATION_RANK[isolation] < ISOLATION_RANK[min_isolation]
+    ):
+        reasons.append(
+            f"REVIEWER_GAP: isolation_level {isolation!r} does not satisfy {min_isolation!r}"
+        )
+
+    # Always verify declared output_file / output_sha256 BEFORE choosing findings parsing path
+    verified_text, artifact_errors = verify_receipt_artifacts(receipt)
+    reasons.extend(artifact_errors)
+
+    if verdict == "Changes Requested":
+        parsed_findings, parse_errors = parse_findings_from_receipt(receipt, verified_text)
+        reasons.extend(parse_errors)
+        if not parsed_findings and not parse_errors:
+            reasons.append(
+                "REVIEWER_GAP: Changes Requested receipt contains zero identifiable findings"
+            )
+        elif parsed_findings:
+            raw_triage = record.get("triage_items")
+            if not isinstance(raw_triage, list):
+                reasons.append("INVALID_RECORD: triage_items must be a list")
+            else:
+                triage_by_id = {
+                    item.get("finding_id"): item
+                    for item in raw_triage
+                    if isinstance(item, dict) and item.get("finding_id")
+                }
+                for pf in parsed_findings:
+                    fid = pf["finding_id"]
+                    titem = triage_by_id.get(fid)
+                    if titem is None:
+                        reasons.append(
+                            f"REVIEWER_GAP: receipt finding {fid!r} omitted from delivery-record.json"
+                        )
+                    elif titem.get("original_severity") != pf["original_severity"]:
+                        reasons.append(
+                            f"REVIEWER_GAP: original_severity mismatch for {fid!r} "
+                            f"(receipt={pf['original_severity']!r}, record={titem.get('original_severity')!r})"
+                        )
+
+    return reasons, parsed_findings
+
+
+def evaluate_delivery(
+    record: Dict[str, Any],
+    receipt: Dict[str, Any],
+    gates: Dict[str, Any],
+    min_isolation: str = "os_readonly_sandbox",
+) -> Dict[str, Any]:
+    """Derive deterministic outcome (`APPROVED`, `APPROVED_WITH_LOGGED_WAIVERS`,
+    or `ESCALATED_TO_HUMAN`) from `(record, receipt, gates)`.
+    """
+    blocking_reasons: List[str] = []
+    advisories: List[str] = []
+    waivers: List[Dict[str, Any]] = []
+
+    if not isinstance(record, dict):
+        return {
+            "outcome": "ESCALATED_TO_HUMAN",
+            "branch": "priority_1_escalated",
+            "final_base": None,
+            "final_tree": "",
+            "fix_attempts_used": 0,
+            "max_fix_rounds": HARD_MAX_FIX_ROUNDS,
+            "gross_fix_churn_loc": 0,
+            "blocking_reasons": ["INVALID_RECORD: delivery record must be a JSON object"],
+            "advisories": [],
+            "waivers": [],
+        }
+
+    final_tree = record.get("final_tree", "")
+    requested_max_fix = int(record.get("max_fix_rounds", HARD_MAX_FIX_ROUNDS))
+    if requested_max_fix > HARD_MAX_FIX_ROUNDS:
+        blocking_reasons.append(
+            f"POLICY_OVERRIDE_FORBIDDEN: max_fix_rounds ({requested_max_fix}) cannot exceed hard limit ({HARD_MAX_FIX_ROUNDS})"
+        )
+    max_fix_rounds = min(requested_max_fix, HARD_MAX_FIX_ROUNDS)
+
+    requested_churn_threshold = int(
+        record.get("scope_churn_threshold", HARD_SCOPE_CHURN_THRESHOLD)
+    )
+    if requested_churn_threshold > HARD_SCOPE_CHURN_THRESHOLD:
+        blocking_reasons.append(
+            f"POLICY_OVERRIDE_FORBIDDEN: scope_churn_threshold ({requested_churn_threshold}) cannot exceed hard limit ({HARD_SCOPE_CHURN_THRESHOLD})"
+        )
+    scope_churn_threshold = min(requested_churn_threshold, HARD_SCOPE_CHURN_THRESHOLD)
+
+    fix_attempts_used = int(record.get("fix_attempts_used", 0))
+    consecutive_regressions = int(record.get("consecutive_regressions", 0))
+    gross_fix_churn_loc = int(record.get("gross_fix_churn_loc", 0))
+    r1_diff_loc = int(record.get("r1_diff_loc", 0))
+
+    if r1_diff_loc > 0 and gross_fix_churn_loc > 0:
+        pct = round((gross_fix_churn_loc / r1_diff_loc) * 100.0, 1)
+        advisories.append(
+            f"Advisory churn ratio vs R1: {pct}% ({gross_fix_churn_loc}/{r1_diff_loc} non-test gross lines)"
+        )
+
+    # 1. Receipt validation
+    receipt_errors, final_receipt_findings = validate_receipt(record, receipt, min_isolation)
+    blocking_reasons.extend(receipt_errors)
+    final_open_finding_ids = {
+        f["finding_id"]
+        for f in final_receipt_findings
+        if f.get("receipt_status", "open") != "resolved"
+    }
+    final_resolved_finding_ids = {
+        f["finding_id"]
+        for f in final_receipt_findings
+        if f.get("receipt_status") == "resolved"
+    }
+
+    # 2. Same-tree gate verification
+    if not isinstance(gates, dict) or gates.get("passed") is not True:
+        blocking_reasons.append("GATES_FAILED: full verify-by-matrix gates did not pass")
+    elif gates.get("tree") != final_tree:
+        blocking_reasons.append(
+            f"GATES_TREE_MISMATCH: gates tree {gates.get('tree')!r} != final_tree {final_tree!r}"
+        )
+    elif gates.get("execution_input_verified") is not True:
+        blocking_reasons.append(
+            "GATES_INPUT_UNVERIFIED: gates must run on isolated checkout or proven zero-diff working tree"
+        )
+
+    # 3. Circuit breakers & scope churn trigger
+    if fix_attempts_used > max_fix_rounds:
+        blocking_reasons.append(
+            f"MAX_FIX_ROUNDS: fix_attempts_used ({fix_attempts_used}) exceeds max_fix_rounds ({max_fix_rounds})"
+        )
+    if consecutive_regressions >= 2:
+        blocking_reasons.append(
+            f"REVERT_ON_REGRESSION: {consecutive_regressions} consecutive regressions"
+        )
+    if gross_fix_churn_loc > scope_churn_threshold:
+        scope_approval = record.get("scope_churn_approval")
+        has_bound_scope_approval = (
+            isinstance(scope_approval, dict)
+            and scope_approval.get("tree") == final_tree
+            and isinstance(scope_approval.get("signer"), str)
+            and bool(scope_approval["signer"].strip())
+            and isinstance(scope_approval.get("rationale"), str)
+            and bool(scope_approval["rationale"].strip())
+        )
+        if not has_bound_scope_approval:
+            blocking_reasons.append(
+                f"SCOPE_CHURN_TRIGGER: gross non-test fix churn ({gross_fix_churn_loc}) exceeds threshold ({scope_churn_threshold}) without human scope_churn_approval bound to final_tree"
+            )
+
+    # 4. Itemized triage checks across all carried-forward and current findings
+    triage_items = record.get("triage_items", [])
+    if not isinstance(triage_items, list):
+        if "INVALID_RECORD: triage_items must be a list" not in blocking_reasons:
+            blocking_reasons.append("INVALID_RECORD: triage_items must be a list")
+        triage_items = []
+
+    open_blocking_items_present = False
+    remaining_waived_items: List[Dict[str, Any]] = []
+
+    def closure_valid_for_final(item: Dict[str, Any], fid: str) -> bool:
+        # Final Changes Requested reporting this finding as open takes precedence.
+        if fid in final_open_finding_ids:
+            return False
+        if item.get("reviewer_confirmed_closed") is not True:
+            return False
+        # Closure MUST be explicitly bound to final_tree (or confirmed Resolved in the final receipt).
+        if fid in final_resolved_finding_ids:
+            return item.get("closed_in_tree") in (None, final_tree)
+        return item.get("closed_in_tree") == final_tree
+
+    for item in triage_items:
+        if not isinstance(item, dict):
+            blocking_reasons.append("INVALID_RECORD: non-object entry in triage_items")
+            continue
+        fid = item.get("finding_id", "<unknown>")
+        orig_sev = item.get("original_severity")
+        triage = item.get("triage")
+        item_status = item.get("status", "open")
+
+        if orig_sev not in VALID_SEVERITIES:
+            blocking_reasons.append(
+                f"INVALID_RECORD: finding {fid!r} has invalid original_severity {orig_sev!r}"
+            )
+            continue
+        if triage not in VALID_TRIAGES:
+            blocking_reasons.append(
+                f"INVALID_RECORD: finding {fid!r} has invalid triage {triage!r}"
+            )
+            continue
+
+        # Final receipt open status overrides stale closed; final Resolved honors bound closure.
+        effective_status = "open" if fid in final_open_finding_ids else item_status
+
+        if effective_status == "closed":
+            if (
+                triage == "PROVEN_BUG" or orig_sev in HIGH_SEVERITIES
+            ) and not closure_valid_for_final(item, fid):
+                open_blocking_items_present = True
+                blocking_reasons.append(
+                    f"UNCONFIRMED_CLOSURE: finding {fid!r} ({orig_sev}/{triage}) lacks valid reviewer closure for final_tree"
+                )
+            continue
+
+        # Item is NOT closed (open / Still Open / re-reported in final receipt)
+        if triage == "PROVEN_BUG":
+            open_blocking_items_present = True
+            blocking_reasons.append(
+                f"OPEN_PROVEN_BUG: finding {fid!r} remains open despite receipt verdict {receipt.get('verdict')!r}"
+            )
+            continue
+
+        if triage == "UNVERIFIED_RISK_OR_TRADEOFF":
+            open_blocking_items_present = True
+            blocking_reasons.append(
+                f"UNVERIFIED_RISK_OR_TRADEOFF: finding {fid!r} requires human adjudication"
+            )
+            continue
+
+        if orig_sev in HIGH_SEVERITIES:
+            if closure_valid_for_final(item, fid):
+                continue
+            if is_valid_human_signoff(item.get("human_signoff"), fid, final_tree):
+                remaining_waived_items.append(item)
+                waivers.append(
+                    {
+                        "finding_id": fid,
+                        "original_severity": orig_sev,
+                        "triage": triage,
+                        "basis": "human_signoff",
+                        "human_signoff": item["human_signoff"],
+                    }
+                )
+            else:
+                open_blocking_items_present = True
+                blocking_reasons.append(
+                    f"UNSIGNED_HIGH_SEVERITY: original {orig_sev} finding {fid!r} (triage={triage}) "
+                    "lacks valid reviewer closure or bound human risk-owner sign-off for final_tree"
+                )
+            continue
+
+        # Low-severity (P2 / Question) unpatched item
+        evidence = item.get("evidence")
+        has_evidence = isinstance(evidence, str) and bool(evidence.strip())
+        if not has_evidence and not is_valid_human_signoff(
+            item.get("human_signoff"), fid, final_tree
+        ):
+            open_blocking_items_present = True
+            blocking_reasons.append(
+                f"MISSING_WAIVER_EVIDENCE: low-severity finding {fid!r} ({triage}) lacks verifiable snapshot evidence"
+            )
+            continue
+
+        remaining_waived_items.append(item)
+        waivers.append(
+            {
+                "finding_id": fid,
+                "original_severity": orig_sev,
+                "triage": triage,
+                "basis": "snapshot_evidence" if has_evidence else "human_signoff",
+                "evidence": evidence,
+            }
+        )
+
+    if fix_attempts_used >= max_fix_rounds and open_blocking_items_present:
+        blocking_reasons.append(
+            f"MAX_FIX_ROUNDS_EXHAUSTED: blocking items remain after {fix_attempts_used}/{max_fix_rounds} fix attempts"
+        )
+
+    # Strict MECE precedence: Priority 1 -> Priority 2 -> Priority 3 -> else fallback
+    verdict = receipt.get("verdict") if isinstance(receipt, dict) else None
+    if blocking_reasons:
+        outcome = "ESCALATED_TO_HUMAN"
+        branch = "priority_1_escalated"
+    elif verdict == "LGTM" and len(remaining_waived_items) == 0:
+        outcome = "APPROVED"
+        branch = "priority_2_approved"
+    elif len(remaining_waived_items) >= 1:
+        outcome = "APPROVED_WITH_LOGGED_WAIVERS"
+        branch = "priority_3_approved_with_waivers"
+    else:
+        outcome = "ESCALATED_TO_HUMAN"
+        branch = "fallback_else_escalated"
+        blocking_reasons.append(
+            "FALLBACK_UNMATCHED_STATE: input matched neither Priority 2 nor Priority 3"
+        )
+
+    return {
+        "outcome": outcome,
+        "branch": branch,
+        "final_base": record.get("final_base"),
+        "final_tree": final_tree,
+        "fix_attempts_used": fix_attempts_used,
+        "max_fix_rounds": max_fix_rounds,
+        "gross_fix_churn_loc": gross_fix_churn_loc,
+        "blocking_reasons": blocking_reasons,
+        "advisories": advisories,
+        "waivers": waivers,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Deterministic delivery-gate outcome evaluator (prod-skills)."
+    )
+    sub = parser.add_subparsers(dest="subcmd", required=True)
+    p_eval = sub.add_parser("evaluate", help="Evaluate final delivery outcome")
+    p_eval.add_argument("--record", required=True, help="Path to delivery-record.json")
+    p_eval.add_argument("--receipt", required=True, help="Path to ext-review receipt JSON")
+    p_eval.add_argument("--gates", required=True, help="Path to same-tree gate results JSON")
+    p_eval.add_argument(
+        "--min-isolation",
+        default="os_readonly_sandbox",
+        help="Minimum required reviewer isolation level",
+    )
+
+    ns = parser.parse_args()
+    if ns.subcmd == "evaluate":
+        record = json.loads(Path(ns.record).read_text(encoding="utf-8"))
+        receipt = json.loads(Path(ns.receipt).read_text(encoding="utf-8"))
+        gates = json.loads(Path(ns.gates).read_text(encoding="utf-8"))
+        result = evaluate_delivery(record, receipt, gates, min_isolation=ns.min_isolation)
+        print(json.dumps(result, indent=2))
+        return 0 if result["outcome"] != "ESCALATED_TO_HUMAN" else 1
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,180 @@
+/**
+ * Optional parameterized frontend design-system lint template (prod-skills).
+ * Requires `@babel/parser` and `postcss` in the target project's devDependencies.
+ */
+import { realpathSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { parse } from "@babel/parser";
+import postcss from "postcss";
+
+export const DEFAULT_DESIGN_CONFIG = {
+  controlledRoot: "src/web",
+  tokensFile: "src/web/ui/tokens.css",
+  sharedComponentsFile: "src/web/ui/components.tsx",
+  tokenPrefix: "--ui-",
+  iconLibrary: "lucide-react",
+  enabledRules: [
+    "semantic-color",
+    "semantic-scale",
+    "flat-shape",
+    "token-authority",
+    "component-entry",
+    "icon-source",
+    "icon-entry",
+    "inline-style",
+    "safe-content",
+  ],
+};
+
+function normalizeRelPath(filename, rootDir = process.cwd()) {
+  const rel = path.isAbsolute(filename)
+    ? path.relative(rootDir, filename)
+    : filename;
+  return rel.replaceAll("\\", "/").replace(/^\.\//, "");
+}
+
+export function inspectDesign(
+  filename,
+  source,
+  config = DEFAULT_DESIGN_CONFIG,
+  rootDir = process.cwd(),
+) {
+  const cfg = { ...DEFAULT_DESIGN_CONFIG, ...config };
+  const enabled = new Set(cfg.enabledRules);
+  const rel = normalizeRelPath(filename, rootDir);
+  const errors = [];
+  const report = (line, rule, message) => {
+    if (enabled.has(rule)) errors.push({ file: rel, line, rule, message });
+  };
+
+  if (rel.endsWith(".css")) {
+    const tree = postcss.parse(source, { from: rel });
+    const isTokens = rel === cfg.tokensFile;
+    const tokenVarRe = new RegExp(`^var\\(${cfg.tokenPrefix}[\\w-]+\\)$|^inherit$`);
+    tree.walkDecls((d) => {
+      if (isTokens) return;
+      const v = d.value;
+      if (/#[0-9a-f]{3,8}\b|\b(?:rgb|hsl|oklch|lab)a?\(/i.test(v)) {
+        report(
+          d.source.start.line,
+          "semantic-color",
+          `Use a semantic ${cfg.tokenPrefix} color token`,
+        );
+      }
+      if (
+        ["font-size", "font-weight", "border-radius"].includes(d.prop) &&
+        !tokenVarRe.test(v)
+      ) {
+        report(
+          d.source.start.line,
+          "semantic-scale",
+          "Use a confirmed typography or shape token",
+        );
+      }
+      if (d.prop === "box-shadow" && v !== "none") {
+        report(d.source.start.line, "flat-shape", "Remove decorative shadows");
+      }
+      if (d.prop.startsWith(cfg.tokenPrefix)) {
+        report(
+          d.source.start.line,
+          "token-authority",
+          `Define tokens only in ${cfg.tokensFile}`,
+        );
+      }
+    });
+  } else if (/\.[tj]sx?$/.test(rel)) {
+    const plugins = [];
+    if (/\.tsx?$/.test(rel)) plugins.push("typescript");
+    if (/\.[tj]sx$/.test(rel)) plugins.push("jsx");
+    const ast = parse(source, { sourceType: "module", plugins });
+    const isCore = rel === cfg.sharedComponentsFile;
+
+    function walk(node) {
+      if (!node || typeof node !== "object") return;
+      if (node.type === "JSXOpeningElement") {
+        const name = node.name?.name;
+        if (!isCore && ["button", "input", "textarea", "select"].includes(name)) {
+          report(
+            node.loc.start.line,
+            "component-entry",
+            "Use the shared control component",
+          );
+        }
+        if (["svg", "path"].includes(name)) {
+          report(
+            node.loc.start.line,
+            "icon-source",
+            "Use the shared Icon component",
+          );
+        }
+        for (const attribute of node.attributes ?? []) {
+          if (attribute.name?.name === "style") {
+            report(
+              attribute.loc.start.line,
+              "inline-style",
+              "Keep presentation styles in controlled stylesheets",
+            );
+          }
+          if (attribute.name?.name === "dangerouslySetInnerHTML") {
+            report(
+              attribute.loc.start.line,
+              "safe-content",
+              "Render data through React text nodes",
+            );
+          }
+        }
+      }
+      if (
+        node.type === "ImportDeclaration" &&
+        !isCore &&
+        cfg.iconLibrary &&
+        node.source.value === cfg.iconLibrary
+      ) {
+        report(
+          node.loc.start.line,
+          "icon-entry",
+          "Use the shared Icon component",
+        );
+      }
+      for (const [key, v] of Object.entries(node)) {
+        if (["loc", "start", "end", "comments", "tokens"].includes(key)) continue;
+        if (Array.isArray(v)) v.forEach(walk);
+        else if (v && typeof v === "object") walk(v);
+      }
+    }
+    walk(ast);
+  }
+  return errors;
+}
+
+async function collectFiles(dir) {
+  const output = [];
+  for (const e of await readdir(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) output.push(...(await collectFiles(p)));
+    else if (/\.(?:[tj]sx?|css)$/.test(e.name)) output.push(p);
+  }
+  return output;
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
+) {
+  const files = await collectFiles(DEFAULT_DESIGN_CONFIG.controlledRoot);
+  const errors = [];
+  for (const file of files) {
+    errors.push(
+      ...inspectDesign(file, await readFile(file, "utf8"), DEFAULT_DESIGN_CONFIG),
+    );
+  }
+  if (errors.length) {
+    for (const e of errors)
+      console.error(`${e.file}:${e.line} [${e.rule}] ${e.message}`);
+    process.exitCode = 1;
+  } else {
+    console.info(`PASS: design source rules in ${files.length} controlled files`);
+  }
+}

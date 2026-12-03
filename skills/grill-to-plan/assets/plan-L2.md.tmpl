@@ -1,0 +1,40 @@
+# L2 Active Plan: <Title> (`<kebab-slug>`)
+
+> **Status**: L2 Active Plan (Ephemeral — settle long-term contracts into L1 and DELETE this file + its `docs/README.md` entry in the same delivery commit)
+> **Owner**: `<owner>`
+> **Target Date**: `<YYYY-MM-DD only if externally committed, otherwise omit or N/A>`
+
+## 1. Goal & User-Observable Contract
+
+- **Actor & Preconditions**: Who acts and under what state/permissions.
+- **Action**: Exact trigger (UI flow, HTTP/RPC/MCP endpoint, or CLI command).
+- **Observable Success**: Concrete state transition and user-visible result.
+- **Observable Failure**: Explicit error codes, rollback/cleanup behavior, and failure messaging.
+
+## 2. Explicit Non-Goals & Architecture Boundaries
+
+> Binding scope guard for implementation and external review. Non-Goals block out-of-scope expansion, but NEVER override existing contracts or `AGENTS.md` security/data red lines.
+
+- **DO NOT BUILD**: `<explicitly excluded features or edge-case subsystems>`
+- **Boundary Constraints**: No unapproved new runtime dependencies, persistent tables, cross-module caches, or public APIs outside Section 1.
+
+## 3. Affected L1 Authority & Probe Status
+
+- **L1 Docs to Settle**: `<e.g. src/api/README.md, docs/workflow.md>`
+- **Applicable `AGENTS.md` Red Lines**: `<specific invariants touched>`
+- **External Assumptions & Probe (`handoff.json`)**: `N/A (no unverified external assumptions)` OR path to verified `handoff.json` + list of `hard_constraints_discovered` absorbed into Sections 1–2.
+
+## 4. Vertical TDD Slices
+
+1. **Slice 1 — `<user behavior>`**
+   - First failing behavioral test: `<test file & assertion>`
+   - Touched modules: `<paths>`
+2. **Slice 2 — `<user behavior>`**
+   - First failing behavioral test: `<test file & assertion>`
+   - Touched modules: `<paths>`
+
+## 5. Verification Matrix Mapping & Pre-Review Commands
+
+- **Existing Matrix Rows**: `<exact row names from docs/workflow.md>`
+- **New Change-Surface Commands (if any)**: `<command>` | Key failure assertions: `<assertions>` | Target evidence level: `<Local Behavioral / Browser E2E / Real Integration / Human Acceptance>`
+- **Explicit Unverified Scope (if any)**: `<what cannot be proved locally and requires follow-up>`

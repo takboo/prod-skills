@@ -1,0 +1,29 @@
+# Documentation Index (`<project-name>`)
+
+## L1 Authoritative Module Docs (Current Disk Reality)
+
+| Module | Entry |
+| :--- | :--- |
+| Repository overview & rules | [README.md](../README.md) · [AGENTS.md](../AGENTS.md) |
+| Engineering workflow & verification matrix | [docs/workflow.md](workflow.md) |
+| `<primary source module>` | `<../src/module/README.md>` |
+
+## L2 Active Plans (On-Demand, Deleted on Settlement)
+
+- No active L2 plan. See [docs/backlog.md](backlog.md) for uncommitted candidates.
+
+## Uncommitted Backlog
+
+- [docs/backlog.md](backlog.md) — Uncommitted ideas, open decisions, and probe dependencies (not L1 fact, not committed L2 plans).
+
+## L3 Exploratory RFCs (`EXPLORATORY / UNVERIFIED`)
+
+| RFC | Wake-Up / Retirement Condition |
+| :--- | :--- |
+| *(none)* | — |
+
+> **EGM Tiering Rules**:
+> 1. **L1 Authoritative** (`src/*/README.md`, `docs/*.md`, `docs/runbooks/`): verified disk reality only.
+> 2. **L2 Active Plans** (`docs/plans/<slug>.md`): opened only for a committed Level 2 goal; settle durable contracts into L1 and delete the L2 file + index entry in the same commit.
+> 3. **Backlog** (`docs/backlog.md`): uncommitted candidates only.
+> 4. **L3 Exploratory RFCs** (`docs/design/rfc-*.md`): never treated as implementation specs; must carry `EXPLORATORY / UNVERIFIED` and a retirement rule, and must be deleted once adopted, rejected, or expired.

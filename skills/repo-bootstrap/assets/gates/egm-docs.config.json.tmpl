@@ -1,0 +1,21 @@
+{
+  "skipDirs": [
+    ".git",
+    "node_modules",
+    "dist",
+    ".venv",
+    "target",
+    "test-results",
+    "playwright-report"
+  ],
+  "readmeRequiredRoots": ["src"],
+  "readmeMaxDepth": 1,
+  "docsIndexPath": "docs/README.md",
+  "rfc": {
+    "enabled": true,
+    "dir": "docs/design",
+    "prefix": "rfc-",
+    "bannerRegex": "^>\\s*\\*\\*(?:状态|Status)\\*\\*[^\\n]*EXPLORATORY / UNVERIFIED",
+    "retirementRegex": "^>\\s*\\*\\*[^*\\n]*(?:强制清理|退场条件|Retirement)[^*\\n]*\\*\\*[:：]\\s*\\S+"
+  }
+}

@@ -1,0 +1,30 @@
+# Optional pinned runtime & standardized verification entrypoints (mise)
+
+[tools]
+# Pin your repository's exact runtimes, e.g.:
+# node = "24.21.0"
+# python = "3.13"
+
+[tasks.setup]
+description = "Install locked dependencies"
+run = "<your locked install command, e.g. npm ci>"
+
+[tasks.check]
+description = "Run formatting, typecheck, tests, doc gates, and build"
+run = "<your full local gate command>"
+
+[tasks.test]
+description = "Run fast behavioral tests"
+run = "<your fast test command>"
+
+[tasks."test:e2e"]
+description = "Run end-to-end browser or workflow verification"
+run = "<your e2e command>"
+
+[tasks.format]
+description = "Format and apply safe lint fixes"
+run = "<your formatter command>"
+
+[tasks.build]
+description = "Build production artifacts"
+run = "<your build command>"

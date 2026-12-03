@@ -1,0 +1,114 @@
+# prod-skills
+
+> [English](README.md) | **简体中文**
+
+**面向已有真实用户、真实生产数据与真实爆炸半径仓库的工程治理 Agent Skills 套件。**
+
+绝大多数 AI 编程工作流为“从 0 到 1 的 Demo”优化；`prod-skills` 专为 **上线后的长期演进与维护** 而设计——让文档与磁盘代码保持一致、阻止 Agent 静默破坏生产数据或拿 Mock 冒充真机通过，并从机制上终结「为讨好评审不断打补丁 → 不断制造新 Bug」的返工死循环。
+
+无守护进程、无重型编排框架、无数据库依赖。仅由 **7 个自包含 Markdown Skill**、**单文件 Python 3 标准库只读评审工具** 与 **可参数化可执行门禁模板** 组成，可无损接入任意技术栈仓库。
+
+---
+
+## 安装
+
+基于开放 [Agent Skills](https://agentskills.io) 规范，支持全装或按需单装（脚本与模板随对应技能目录一起安装，无孤立顶层依赖）：
+
+```sh
+# 全量安装（兼容 Claude Code、Codex、Cursor、Antigravity / T3）
+npx skills add takboo/prod-skills
+
+# 或按需单装任意自包含技能
+npx skills add takboo/prod-skills --skill delivery-gate
+npx skills add takboo/prod-skills --skill repo-bootstrap
+npx skills add takboo/prod-skills --skill grill-to-plan
+```
+
+也可直接软链或复制到 `~/.agents/skills/`、`~/.claude/skills/`、`~/.codex/skills/`、`~/.cursor/skills/`，或钉死在项目仓库的 `.agents/skills/` 中随 Git 共享。
+
+---
+
+## 核心原则
+
+1. **策略与机制分离（Policy vs. Mechanism）**：通用 Skill 只管“怎么访谈、怎么审计、怎么验真、怎么评审”；具体业务红线与测试命令留在目标仓库的 `AGENTS.md` 与 `docs/workflow.md`。项目本地规则永远优先。
+2. **证据优先于口头宣称（Proof over Prose）**：每次验收必须如实汇报命令、真实退出码、候选 Git 树 OID 与证据等级（`本地行为测试` / `浏览器 E2E` / `真实集成` / `人工验收`）。绝不用类型检查或 Mock 冒充真机/容器通过。
+3. **EGM（Engineering Goldfish Memory）分层文档**：L1 现行权威仅描述当前磁盘已验证事实（零历史流水、零未验证快照）；L2 活跃计划沉降进 L1 后在**同一提交删除**；L3 探索性 RFC 必带 `EXPLORATORY / UNVERIFIED` 横幅与退场条件。
+4. **Code is Memory**：高频故障与安全红线不能只靠文字叮嘱，必须沉淀为带正/负向夹具单测的可执行门禁。
+5. **防讨好死循环外审协议**：每条 `[P0]`/`[P1]` 须先经 **Repro-Before-Patch** 裁决、硬上限 **2 次自动修复尝试**（`max_fix_rounds = 2`），终态由确定性全函数推导为三终态（`APPROVED` / `APPROVED_WITH_LOGGED_WAIVERS` / `ESCALATED_TO_HUMAN`），同时堵住“讨好式打补丁”与“静默忽略真 Bug”两个极端。
+
+---
+
+## 交付主干（想法 → 同树验真提交）
+
+```text
+[项目初始化]        [访谈与探针]          [TDD 实现]             [审批前沉降]
+repo-bootstrap ──▶ grill-to-plan ──▶ repro-first-bugfix ──▶ blast-radius-audit
+                        │                  (纵向切片)                │
+                 (存在未知外部假设?)                                 ▼
+                 Gate A: handoff.json                        egm-settle (L2→L1 + 删 L2)
+                 Gate B: docs/plans/                         ※ 先保全 L2 原文/SHA 供外审
+                                                                     │
+                                                                     ▼ (精确同一候选树)
+                                                       verify-by-matrix ◀──▶ delivery-gate
+                                                                                   │
+                                                                                   ▼
+                                                                     git commit (双检 HEAD^ 与 HEAD^{tree})
+```
+
+**三级启动门槛（小改动零仪式）**：
+- **Level 0（单点 Bug / 文档纠偏）**：`repro-first-bugfix` → `verify-by-matrix`，不写 L2。
+- **Level 1（单模块清晰微调，≤ 150 行）**：对话对齐契约与 `Non-Goals` → TDD → `verify-by-matrix` → 按需 `delivery-gate`，不写 L2。
+- **Level 2（跨模块 / Schema 迁移 / 外部边界）**：走完整主干 `grill-to-plan`（Gate A/B）→ `egm-settle` → `verify-by-matrix` + `delivery-gate`。
+
+---
+
+## 核心 Skill 一览
+
+| Skill | 职责 | 自包含脚本 / 资产 |
+| :--- | :--- | :--- |
+| **`repo-bootstrap`** | 增量无损初始化 `AGENTS.md`、EGM 四层文档、改动面矩阵与可选门禁模板 | `assets/docs/*`、`assets/gates/*`、`assets/runtime/mise.toml.tmpl` |
+| **`grill-to-plan`** | 先读 L1 再访谈（`grill-me`）→ Gate A 探针解锁（`handoff.json`）→ Gate B 生成带硬 `Non-Goals` 的 5 段式 L2 计划 | `assets/plan-L2.md.tmpl` |
+| **`repro-first-bugfix`** | 改代码前先出失败证据，最小根因修复，假设证伪先回滚再换方案 | — |
+| **`blast-radius-audit`** | 只读 5 维影响面审计：跨模块调用方、无损持久化、安全隔离守卫、回滚与跨仓边界、EGM 防漂移 | — |
+| **`egm-settle`** | 在最终外审**之前**将 L2 沉降进 L1、删 L2 与索引、巡检 L3 RFC 并按需沉淀 `Code-as-Memory` 规则 | — |
+| **`verify-by-matrix`** | 对精确候选树运行 `docs/workflow.md` 受影响矩阵行的并集，如实汇报退出码与证据等级 | — |
+| **`delivery-gate`** | 不可变 `BASE`+`TARGET_TREE` 只读外审、四态 Repro-Before-Patch 裁决、2 次修复熔断与三终态确定性推导 | `scripts/ext-review`、`scripts/delivery-policy` |
+| **`antigravity-swarm`** *(可选)* | 面向 Antigravity `/swarm` 的极薄协调器适配层（保持开发与外部评审零直连） | — |
+
+---
+
+## 工具链与跨 Harness 兼容性
+
+| 组件 | 运行时依赖 | 说明 |
+| :--- | :--- | :--- |
+| **核心 7 个 `SKILL.md` 协议** | 无（纯 Markdown） | 原生适配 Claude Code、Codex CLI、Cursor、Antigravity / T3。协议层用精炼英文编写，自动按用户语言回复并适配目标仓文档语言。 |
+| **`ext-review` 与 `delivery-policy`** | **仅 Python 3 标准库** | 零 Node.js 与第三方包依赖。Phase 1 交付经实证的 `codex` 后端（`os_readonly_sandbox`，`--min-isolation` Fail-Closed）。 |
+| **`check-docs.mjs`** *(可选参考文档门禁)* | **Node.js（零 npm 依赖）** | 通过 `egm-docs.config.json` 参数化。非 Node 仓库可用系统 Node 运行，或在 `docs/workflow.md` 登记原生文档检查命令。 |
+| **`check-invariants.mjs` / `design-lint.mjs`** *(可选)* | Node.js + 项目 devDeps（`@babel/parser` / `postcss`） | JS/TS/JSX AST 扫描引擎，配可插拔 `invariants.rules.mjs` 与成对正/负向夹具单测。 |
+
+宿主适配指南：[Claude Code](docs/adapters/claude-code.md) · [Codex CLI](docs/adapters/codex.md) · [T3 Code](docs/adapters/t3-code.md) · [Antigravity `/swarm`](skills/antigravity-swarm/SKILL.md)。
+
+---
+
+## 运行套件自测
+
+```sh
+# 零依赖安装即可运行（Python 标准库 CLI/策略测试 + 零依赖 Node 文档门禁测试）
+npm run test:py
+npm run test:docs
+
+# 全量自测含 JS/TS AST 不变量测试（需安装 devDependency @babel/parser）
+npm install
+npm test
+```
+
+---
+
+## 致敬与灵感来源
+
+`prod-skills` 深受以下两套优秀开源 Agent 工程工作流的启发，特此致敬：
+
+- **Lauren Tan（`@poteto`）的 [`pstack`](https://github.com/cursor/plugins)** —— 开创了验证优先的 Playbook、*Prove It Works*、*Subtract Before You Add* 以及按需加载的轻量工程原则，让 Agent 告别“凭嘴宣称修复”。
+- **Matt Pocock 的 [`mattpocock/skills`](https://github.com/mattpocock/skills)** —— 推广了小颗粒、可编辑、可组合的 Markdown Skills 与 `npx skills add` 标准分发方式，以及编码前通过 `/grill-me` 对齐需求与边界的纪律。
+
+`prod-skills` 在二者之上进一步强化了生产级长期维护能力：EGM 零历史文档治理、可执行 AST/文档不变量门禁、不可变 Git 树快照外审，以及带熔断机制的反讨好评审闭环。

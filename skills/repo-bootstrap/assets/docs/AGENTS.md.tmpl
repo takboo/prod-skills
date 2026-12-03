@@ -1,0 +1,15 @@
+# Agent Working Rules (`<project-name>`)
+
+> Template note: Adapt language (English or Chinese) to match this repository's primary documentation language, and replace all `<placeholders>` with real project invariants.
+
+1. **Authority & EGM Discipline**:
+   - Nearby directory `README.md` files (following **EGM / Engineering Goldfish Memory**: zero historical assumptions; each doc describes only current verified disk reality) and [docs/README.md](docs/README.md) are the single source of truth for architecture and operations.
+2. **Production Data Safety**:
+   - Production tables (`<list registered production tables>`) hold live user data. Every schema or state evolution MUST be backward-compatible and lossless in place. **NEVER wipe or reset production tables.**
+   - Synchronous database transactions MUST NEVER await network or external I/O.
+3. **Security, Isolation & External Boundaries**:
+   - `<List project-specific resource fences, auth/permission guards, strict TLS requirements, listener/socket boundaries, and cross-repo ownership boundaries here.>`
+4. **Minimal Attack Surface & Anti-Bloat (YAGNI)**:
+   - Lockfile dependencies are frozen; do not add runtime third-party packages without explicit user approval.
+   - Prefer reusing existing guards and narrowing broken branches over layering new sub-state machines or caches; review and justify diffs exceeding `150` non-test gross lines without compressing readability.
+   - Run the applicable verification matrix commands in [docs/workflow.md](docs/workflow.md) before every commit. Never push, tag, or deploy without explicit user approval.
