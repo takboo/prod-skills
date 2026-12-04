@@ -8,6 +8,7 @@ const DEFAULT_ROOT = process.cwd();
 export const DEFAULT_CONFIG = {
   skipDirs: [
     ".git",
+    ".agents",
     "node_modules",
     "dist",
     "artifacts",

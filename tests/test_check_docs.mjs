@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { checkDocs } from "../skills/repo-bootstrap/assets/gates/check-docs.mjs";
+
+const CONFIG_TEMPLATE_PATH = fileURLToPath(
+  new URL(
+    "../skills/repo-bootstrap/assets/gates/egm-docs.config.json.tmpl",
+    import.meta.url,
+  ),
+);
 
 async function makeFixtureRepo(files) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "prod-skills-docs-"));
@@ -74,5 +82,28 @@ test("supports custom readmeRequiredRoots and disabling RFC checks via egm-docs.
     assert.deepEqual(res.failures, []);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("skips installed .agents skills directory under default config and config template", async () => {
+  const tmpl = await readFile(CONFIG_TEMPLATE_PATH, "utf8");
+  for (const [label, extraFiles] of [
+    ["default config", {}],
+    ["egm-docs.config.json.tmpl", { "egm-docs.config.json": tmpl }],
+  ]) {
+    const dir = await makeFixtureRepo({
+      "README.md": "# Repo\n",
+      "docs/README.md": "# Docs\n",
+      ".agents/skills/demo/SKILL.md":
+        "# Demo Skill\n\nSee [Template Placeholder](assets/does-not-exist.md).\n",
+      ...extraFiles,
+    });
+    try {
+      const res = await checkDocs(dir);
+      assert.deepEqual(res.failures, [], `expected .agents to be skipped under ${label}`);
+      assert.equal(res.documents, 2, `expected .agents docs not counted under ${label}`);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 });
