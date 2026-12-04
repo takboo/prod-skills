@@ -54,4 +54,6 @@ Run `scripts/delivery-policy evaluate --record <delivery-record.json> --receipt 
 
 Before committing (when authorized): verify `HEAD == intended_parent` and `git write-tree == approved_tree`. After committing: verify `git --no-replace-objects rev-parse 'HEAD^' 'HEAD^{tree}'` matches `(intended_parent, approved_tree)`. Never push, tag, or release without explicit user approval.
 
+**Post-`APPROVED` human-exception rule (outside automated approval)**: If a follow-up edit changes the tree after `APPROVED`, the stale receipt deterministically evaluates to `ESCALATED_TO_HUMAN` (`review_tree != final_tree`). Committing without re-review requires retaining that `ESCALATED_TO_HUMAN` status, recording explicit human authorization bound to `(intended_parent, authorized_tree)` together with the exact `<old_tree>..<authorized_tree>` delta and verification results on `authorized_tree`, and verifying `HEAD == intended_parent` and `git write-tree == authorized_tree` before commit plus `git --no-replace-objects rev-parse 'HEAD^' 'HEAD^{tree}'` matching `(intended_parent, authorized_tree)` after commit.
+
 Language: Reply in the user's language; match the target repository's existing documentation language.

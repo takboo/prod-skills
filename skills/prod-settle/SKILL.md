@@ -28,6 +28,6 @@ Run this skill **after** implementation and `prod-audit`, and **before** final `
 
 ## Prohibitions
 
-- **NEVER** run `prod-settle` *after* `prod-gate` approves a tree without re-running delta review and verification on the updated tree.
+- **NEVER** run `prod-settle` *after* `prod-gate` approves a tree without re-running delta review and verification on the updated tree — unless the user explicitly authorizes a post-`APPROVED` exception bound to `(intended_parent, authorized_tree)` outside automated approval per `prod-gate` (retaining the `ESCALATED_TO_HUMAN` policy status on the superseded receipt).
 
 Language: Reply in the user's language; match the target repository's existing documentation language.
