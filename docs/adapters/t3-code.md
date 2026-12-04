@@ -6,16 +6,36 @@ In **T3 Code**, you have **two complementary ways** to run external reviews unde
 
 Calling `ext-review` as a background shell command runs `codex exec` inside a terminal subprocess, so its reasoning and tool calls are opaque inside T3's UI until completion.
 
-To watch the external reviewer's live reasoning, `git diff` commands, and findings inside a native T3 child thread:
+To watch the external reviewer's live reasoning, `git diff` commands, and findings inside a native T3 child thread while still passing deterministic `delivery-policy` enforcement:
 
 1. Call `orchestrator_capabilities` once to pick a **different provider/model** from your main session (e.g., Codex / GPT when your main session is Gemini or Claude).
-2. Capture immutable `BASE` (`git rev-parse --verify 'HEAD^{commit}'`) and `TARGET_TREE` (`git write-tree`).
+2. Capture immutable `BASE` (`git rev-parse --verify 'HEAD^{commit}'`) and `TARGET_TREE` (`git write-tree`), write the review request brief to a non-committed file, and compute its SHA-256 (`expected_request_sha256` / `request_sha256`).
 3. Start a child reviewer with `delegate_task`:
    - `role: "review"`
    - `target: { providerInstanceId: "<codex-provider>", model: "<gpt-model>", options: { reasoningEffort: "high" } }`
-   - Include the exact `BASE`, `TARGET_TREE`, repo-wide `git diff` command, Contract, and `Non-Goals` in `task`, requiring `Verdict: LGTM` or `Verdict: Changes Requested` on line 1.
-4. Feed the child reviewer's structured result + your `delivery-record.json` + same-tree gate results into `skills/prod-gate/scripts/delivery-policy evaluate` to enforce the exact Priority 1 → 2 → 3 → `else` MECE rules, `max_fix_rounds = 2`, and original-severity P0/P1 protections.
-5. For follow-up rounds, open a new `delegate_task` with the prior findings, new tree OID, and delta diff (preserving `fix_attempts_used`).
+   - Include the exact `BASE`, `TARGET_TREE`, repo-wide `git diff` command, Contract, and `Non-Goals` in `task`, requiring `Verdict: LGTM` or `Verdict: Changes Requested` on line 1 followed by substantive review findings/rationale and the exact files/commands inspected.
+4. After the child finishes, verify and build the structured receipt JSON (non-committed):
+   - Save the child's verbatim review text to `output_file` and compute its UTF-8 `output_sha256` digest.
+   - Verify the candidate tree was not mutated (`git write-tree == TARGET_TREE` and working tree matches the pre-review state) and record `working_tree_unchanged: true`.
+   - Populate the required `orchestrator_delegate` receipt fields:
+     - `review_channel`: `"orchestrator_delegate"`
+     - `isolation_level`: `"orchestrator_delegate_readonly"`
+     - `status`: `"ok"`, `verdict`: `"LGTM"` or `"Changes Requested"`, `gate_failures`: `[]`
+     - `review_base`: `<BASE>`, `review_tree`: `<TARGET_TREE>`, `request_sha256`: `<sha256 of brief>` (must match `expected_request_sha256` in `delivery-record.json`)
+     - `delegate_ref`: `<child thread/task ref>`, `reviewer_provider`: `<providerInstanceId>`, `reviewer_model`: `<model>`
+     - `output_file`: `<path to saved review text>`, `output_sha256`: `<sha256 of review text>`
+     - `working_tree_unchanged`: `true`
+     - `inspection_evidence`: `{ "files_inspected": ["..."], "commands_run": ["..."] }` (at least one non-empty entry; bare one-line `Verdict: LGTM` fails closed)
+5. Evaluate deterministically with:
+   ```sh
+   skills/prod-gate/scripts/delivery-policy evaluate \
+     --record <delivery-record.json> \
+     --receipt <receipt.json> \
+     --gates <gates.json> \
+     --min-isolation orchestrator_delegate_readonly
+   ```
+   This enforces the exact Priority 1 → 2 → 3 → `else` MECE rules, `max_fix_rounds = 2`, original-severity P0/P1 protections, and emits a transparency advisory noting that `orchestrator_delegate_readonly` is below `os_readonly_sandbox` (the default `--min-isolation os_readonly_sandbox` fails closed on delegate receipts). Always report the actual channel and isolation level honestly.
+6. For follow-up rounds, open a new `delegate_task` with the prior findings, new tree OID, and delta diff (preserving `fix_attempts_used`).
 
 ## Mode 2: Bundled `skills/prod-gate/scripts/ext-review` CLI — Strict OS Read-Only Sandbox
 

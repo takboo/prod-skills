@@ -519,6 +519,429 @@ class DeliveryGatePolicyTests(unittest.TestCase):
             self.assertEqual(res_lgtm_bad["outcome"], "ESCALATED_TO_HUMAN")
             self.assertTrue(any("output_sha256" in r for r in res_lgtm_bad["blocking_reasons"]))
 
+    def _make_delegate_inputs(self, td_path: Path, review_text: str = "Verdict: LGTM\n\nInspected diff and tests; no defects found.\n"):
+        out_file = td_path / "delegate-review.md"
+        out_file.write_text(review_text, encoding="utf-8")
+        digest = hashlib.sha256(review_text.encode("utf-8")).hexdigest()
+
+        record, _, gates = make_clean_inputs()
+        receipt = {
+            "review_channel": "orchestrator_delegate",
+            "isolation_level": "orchestrator_delegate_readonly",
+            "status": "ok",
+            "verdict": "LGTM",
+            "review_base": BASE_OID,
+            "review_tree": TREE_OID,
+            "request_sha256": REQ_HASH,
+            "delegate_ref": "t3-thread-rev-001",
+            "reviewer_provider": "openai-codex",
+            "reviewer_model": "gpt-6.2-sol",
+            "output_file": str(out_file),
+            "output_sha256": digest,
+            "working_tree_unchanged": True,
+            "inspection_evidence": {
+                "files_inspected": ["skills/prod-gate/scripts/delivery-policy"],
+                "commands_run": ["git diff --no-renames"],
+            },
+            "gate_failures": [],
+            "round": 1,
+        }
+        return record, receipt, gates, out_file
+
+    def test_orchestrator_delegate_valid_passes_with_flag_and_fails_default_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            record, receipt, gates, _ = self._make_delegate_inputs(td_path)
+
+            # 1. Default --min-isolation os_readonly_sandbox MUST fail closed
+            res_default = POLICY.evaluate_delivery(record, receipt, gates)
+            self.assertEqual(res_default["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(any("isolation_level" in r for r in res_default["blocking_reasons"]))
+
+            # 2. Explicit min_isolation='orchestrator_delegate_readonly' passes and emits transparency advisory
+            res_ok = POLICY.evaluate_delivery(
+                record, receipt, gates, min_isolation="orchestrator_delegate_readonly"
+            )
+            self.assertEqual(res_ok["outcome"], "APPROVED")
+            self.assertEqual(res_ok["branch"], "priority_2_approved")
+            self.assertEqual(res_ok["blocking_reasons"], [])
+            self.assertTrue(
+                any(
+                    "orchestrator_delegate" in a
+                    and "orchestrator_delegate_readonly" in a
+                    and "os_readonly_sandbox" in a
+                    for a in res_ok["advisories"]
+                ),
+                f"Missing transparency advisory in {res_ok['advisories']!r}",
+            )
+
+            # 3. Inline-only review_text without output_file MUST fail closed (F1)
+            inline_receipt = dict(receipt)
+            inline_receipt.pop("output_file")
+            inline_text = "Verdict: LGTM\n\nVerified all diff hunks inline.\n"
+            inline_receipt["review_text"] = inline_text
+            inline_receipt["output_sha256"] = hashlib.sha256(inline_text.encode("utf-8")).hexdigest()
+            res_inline = POLICY.evaluate_delivery(
+                record, inline_receipt, gates, min_isolation="orchestrator_delegate_readonly"
+            )
+            self.assertEqual(res_inline["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(
+                any("output_file" in r and "REVIEWER_GAP" in r for r in res_inline["blocking_reasons"])
+            )
+
+            # 4. CLI invocation with --min-isolation orchestrator_delegate_readonly exits 0; default exits 1
+            r_p = td_path / "record.json"
+            rc_p = td_path / "receipt.json"
+            g_p = td_path / "gates.json"
+            r_p.write_text(json.dumps(record), encoding="utf-8")
+            rc_p.write_text(json.dumps(receipt), encoding="utf-8")
+            g_p.write_text(json.dumps(gates), encoding="utf-8")
+
+            proc_default = subprocess.run(
+                [
+                    sys.executable, "-I", str(POLICY_PATH),
+                    "evaluate", "--record", str(r_p), "--receipt", str(rc_p), "--gates", str(g_p),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(proc_default.returncode, 1)
+
+            proc_delegate = subprocess.run(
+                [
+                    sys.executable, "-I", str(POLICY_PATH),
+                    "evaluate", "--record", str(r_p), "--receipt", str(rc_p), "--gates", str(g_p),
+                    "--min-isolation", "orchestrator_delegate_readonly",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(proc_delegate.returncode, 0, proc_delegate.stderr)
+            out_delegate = json.loads(proc_delegate.stdout)
+            self.assertEqual(out_delegate["outcome"], "APPROVED")
+
+    def test_orchestrator_delegate_insufficient_evidence_and_integrity_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+
+            # 1. Bare one-line Verdict: LGTM, repeated verdicts, or formatting-only bodies fail closed (F2)
+            for non_substantive in (
+                "Verdict: LGTM\n",
+                "Verdict: LGTM\n\nVerdict: LGTM\n",
+                "Verdict: LGTM\n\n**Verdict: LGTM**\n",
+                "Verdict: LGTM\n\n**Verdict**: Changes Requested\n",
+                "Verdict: LGTM\n\n---\n***\n...\n",
+                "Verdict: LGTM\n\n# \n- \n1. \n> \n",
+                "Verdict: LGTM\n\n- - -\n- * -\n- + -\n- 1. -\n",
+                "Verdict: LGTM\n\n>Verdict: Changes Requested\n",
+                "Verdict: LGTM\n\n- > >**Verdict**: Changes Requested\n",
+                "Verdict: LGTM\n\n>1. >2. >3.\n",
+                "Verdict: LGTM\n\nChanges Requested\n",
+                "Verdict: LGTM\n\nLGTM\n",
+            ):
+                rec, rc, g, _ = self._make_delegate_inputs(td_path, review_text=non_substantive)
+                res = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+                self.assertEqual(
+                    res["outcome"], "ESCALATED_TO_HUMAN", f"Should fail for {non_substantive!r}"
+                )
+                self.assertTrue(
+                    any("substantive" in r for r in res["blocking_reasons"]),
+                    f"Missing substantive error for {non_substantive!r}: {res['blocking_reasons']}",
+                )
+
+            # 2. Missing / empty / malformed inspection_evidence fails closed
+            for bad_ev in (
+                None,
+                {},
+                {"files_inspected": [], "commands_run": []},
+                {"files_inspected": ["  "]},
+                {"files_inspected": ["a.py"], "commands_run": [""]},
+                {"files_inspected": "a.py"},
+            ):
+                rec, rc, g, _ = self._make_delegate_inputs(td_path)
+                rc["inspection_evidence"] = bad_ev
+                res = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+                self.assertEqual(res["outcome"], "ESCALATED_TO_HUMAN", f"Should fail for {bad_ev!r}")
+                self.assertTrue(
+                    any("inspection_evidence" in r for r in res["blocking_reasons"]),
+                    f"Missing inspection_evidence error for {bad_ev!r}: {res['blocking_reasons']}",
+                )
+
+            # 3. Missing delegate_ref / reviewer_provider / reviewer_model fails closed
+            for field in ("delegate_ref", "reviewer_provider", "reviewer_model"):
+                rec, rc, g, _ = self._make_delegate_inputs(td_path)
+                rc[field] = "   "
+                res = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+                self.assertEqual(res["outcome"], "ESCALATED_TO_HUMAN")
+                self.assertTrue(any(field in r for r in res["blocking_reasons"]))
+
+            # 4. Missing or mismatched request_sha256 / expected_request_sha256 fails closed
+            rec, rc, g, _ = self._make_delegate_inputs(td_path)
+            rc.pop("request_sha256")
+            res = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+            self.assertEqual(res["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(any("request_sha256" in r for r in res["blocking_reasons"]))
+
+            rec, rc, g, _ = self._make_delegate_inputs(td_path)
+            rec.pop("expected_request_sha256")
+            res = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+            self.assertEqual(res["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(any("expected_request_sha256" in r for r in res["blocking_reasons"]))
+
+            rec, rc, g, _ = self._make_delegate_inputs(td_path)
+            rc["request_sha256"] = "b" * 64
+            res = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+            self.assertEqual(res["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(any("request_sha256 mismatch" in r for r in res["blocking_reasons"]))
+
+            # 4b. Matching non-SHA256 dummy strings fail closed (F4)
+            rec, rc, g, _ = self._make_delegate_inputs(td_path)
+            rec["expected_request_sha256"] = "abc"
+            rc["request_sha256"] = "abc"
+            res = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+            self.assertEqual(res["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(any("64-hex SHA-256" in r for r in res["blocking_reasons"]))
+
+            rec, rc, g, _ = self._make_delegate_inputs(td_path)
+            rc["output_sha256"] = "not-a-sha256"
+            res = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+            self.assertEqual(res["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(any("64-hex SHA-256" in r for r in res["blocking_reasons"]))
+
+            # 4c. Trailing newline in 64-hex SHA-256 must fail closed (re.fullmatch, F4)
+            rec, rc, g, _ = self._make_delegate_inputs(td_path)
+            rec["expected_request_sha256"] = ("a" * 64) + "\n"
+            rc["request_sha256"] = ("a" * 64) + "\n"
+            res = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+            self.assertEqual(res["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(any("64-hex SHA-256" in r for r in res["blocking_reasons"]))
+
+            rec, rc, g, _ = self._make_delegate_inputs(td_path)
+            rc["output_sha256"] = rc["output_sha256"] + "\n"
+            res = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+            self.assertEqual(res["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(any("64-hex SHA-256" in r for r in res["blocking_reasons"]))
+
+            # 5. working_tree_unchanged=False or omitted fails closed
+            for bad_wt in (False, "true", None):
+                rec, rc, g, _ = self._make_delegate_inputs(td_path)
+                rc["working_tree_unchanged"] = bad_wt
+                res = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+                self.assertEqual(res["outcome"], "ESCALATED_TO_HUMAN")
+                self.assertTrue(any("working_tree_unchanged" in r for r in res["blocking_reasons"]))
+
+            # 6. Verdict / review text mismatch fails closed (both delegate and standard receipts)
+            rec, rc, g, _ = self._make_delegate_inputs(
+                td_path, review_text="Verdict: Changes Requested\n\n- [F1] [P1 Major] Real bug.\n"
+            )
+            rc["verdict"] = "LGTM"
+            res = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+            self.assertEqual(res["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(any("verdict header" in r for r in res["blocking_reasons"]))
+
+            std_rec, std_rc, std_g = make_clean_inputs()
+            std_rc["review_text"] = "Verdict: Changes Requested\n\n- [F1] [P1 Major] Real bug.\n"
+            std_rc["verdict"] = "LGTM"
+            res_std = POLICY.evaluate_delivery(std_rec, std_rc, std_g)
+            self.assertEqual(res_std["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(any("verdict header" in r for r in res_std["blocking_reasons"]))
+
+            # 7. Tampered output_sha256 or missing output_sha256 on inline delegate fails closed
+            rec, rc, g, out_file = self._make_delegate_inputs(td_path)
+            out_file.write_text("Verdict: LGTM\n\nTampered after hashing.\n", encoding="utf-8")
+            res = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+            self.assertEqual(res["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(any("output_sha256" in r for r in res["blocking_reasons"]))
+
+            rec, rc, g, _ = self._make_delegate_inputs(td_path)
+            rc.pop("output_file")
+            rc.pop("output_sha256")
+            rc["review_text"] = "Verdict: LGTM\n\nInline without sha.\n"
+            res = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+            self.assertEqual(res["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(any("output_sha256" in r for r in res["blocking_reasons"]))
+
+            # 8. Mismatched gates.tree fails closed
+            rec, rc, g, _ = self._make_delegate_inputs(td_path)
+            g["tree"] = STALE_TREE_OID
+            res = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+            self.assertEqual(res["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(any("GATES_TREE_MISMATCH" in r for r in res["blocking_reasons"]))
+
+            # 9. Channel / isolation mismatch and unknown review_channel fail closed
+            rec, rc, g, _ = self._make_delegate_inputs(td_path)
+            rc["review_channel"] = "custom_unverified"
+            res = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+            self.assertEqual(res["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(any("review_channel" in r for r in res["blocking_reasons"]))
+
+            rec, rc, g, _ = self._make_delegate_inputs(td_path)
+            rc.pop("review_channel")  # defaults to ext_review_cli while isolation is orchestrator_delegate_readonly
+            res = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+            self.assertEqual(res["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(any("requires review_channel 'orchestrator_delegate'" in r for r in res["blocking_reasons"]))
+
+            rec, rc, g, _ = self._make_delegate_inputs(td_path)
+            rc["isolation_level"] = "os_readonly_sandbox"  # cannot inflate isolation on orchestrator_delegate
+            res = POLICY.evaluate_delivery(rec, rc, g)
+            self.assertEqual(res["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(any("orchestrator_delegate_readonly" in r for r in res["blocking_reasons"]))
+
+    def test_orchestrator_delegate_changes_requested_parses_output_file_and_checks_findings_agreement(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            review_body = (
+                "Verdict: Changes Requested\n\n"
+                "- [F1] [P1 Major] Auth bypass on admin endpoint.\n"
+                "- [F2] [P2 Minor] Naming nit.\n"
+            )
+
+            # 1. receipt.findings omits [P1] F1 from verified output_file -> REVIEWER_GAP (F3)
+            rec, rc, g, _ = self._make_delegate_inputs(td_path, review_text=review_body)
+            rc["verdict"] = "Changes Requested"
+            rc["findings"] = [
+                {"finding_id": "F2", "original_severity": "P2", "status": "open"},
+            ]
+            rec["triage_items"] = [
+                {
+                    "finding_id": "F2",
+                    "original_severity": "P2",
+                    "triage": "NIT_OR_STYLE",
+                    "status": "open",
+                    "evidence": "cosmetic naming preference",
+                }
+            ]
+            res_omit = POLICY.evaluate_delivery(rec, rc, g, min_isolation="orchestrator_delegate_readonly")
+            self.assertEqual(res_omit["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(
+                any("receipt.findings disagrees" in r for r in res_omit["blocking_reasons"])
+            )
+
+            # 2. receipt.findings downgrades F1 from P1 to P2 -> REVIEWER_GAP (F3)
+            rec2, rc2, g2, _ = self._make_delegate_inputs(td_path, review_text=review_body)
+            rc2["verdict"] = "Changes Requested"
+            rc2["findings"] = [
+                {"finding_id": "F1", "original_severity": "P2", "status": "open"},
+                {"finding_id": "F2", "original_severity": "P2", "status": "open"},
+            ]
+            rec2["triage_items"] = [
+                {
+                    "finding_id": "F1",
+                    "original_severity": "P2",
+                    "triage": "NIT_OR_STYLE",
+                    "status": "open",
+                    "evidence": "downgraded",
+                },
+                {
+                    "finding_id": "F2",
+                    "original_severity": "P2",
+                    "triage": "NIT_OR_STYLE",
+                    "status": "open",
+                    "evidence": "cosmetic",
+                },
+            ]
+            res_down = POLICY.evaluate_delivery(rec2, rc2, g2, min_isolation="orchestrator_delegate_readonly")
+            self.assertEqual(res_down["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(
+                any("receipt.findings disagrees" in r for r in res_down["blocking_reasons"])
+            )
+
+            # 3. Matching receipt.findings (even reordered) with signed-off P1 + evidenced P2 -> APPROVED_WITH_LOGGED_WAIVERS
+            rec3, rc3, g3, _ = self._make_delegate_inputs(td_path, review_text=review_body)
+            rc3["verdict"] = "Changes Requested"
+            rc3["findings"] = [
+                {"finding_id": "F2", "original_severity": "P2", "status": "open"},
+                {"finding_id": "F1", "original_severity": "P1", "status": "open"},
+            ]
+            rec3["triage_items"] = [
+                {
+                    "finding_id": "F1",
+                    "original_severity": "P1",
+                    "triage": "DISPROVEN_OR_OUT_OF_SCOPE",
+                    "status": "open",
+                    "evidence": "Blocked by guard in middleware",
+                    "human_signoff": {
+                        "finding_id": "F1",
+                        "tree": TREE_OID,
+                        "signer": "alice",
+                        "timestamp": "2026-12-04T12:00:00Z",
+                        "rationale": "Confirmed guard coverage",
+                    },
+                },
+                {
+                    "finding_id": "F2",
+                    "original_severity": "P2",
+                    "triage": "NIT_OR_STYLE",
+                    "status": "open",
+                    "evidence": "cosmetic",
+                },
+            ]
+            res_match = POLICY.evaluate_delivery(rec3, rc3, g3, min_isolation="orchestrator_delegate_readonly")
+            self.assertEqual(res_match["outcome"], "APPROVED_WITH_LOGGED_WAIVERS")
+
+    def test_orchestrator_delegate_crlf_raw_bytes_hash_and_lgtm_open_finding_block(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+
+            # 1. CRLF output_file hashes raw file bytes (true CRLF digest passes; LF-normalized digest fails, F1)
+            crlf_bytes = b"Verdict: LGTM\r\n\r\nInspected diff and tests; no defects found.\r\n"
+            lf_bytes = crlf_bytes.replace(b"\r\n", b"\n")
+            crlf_file = td_path / "crlf-review.md"
+            crlf_file.write_bytes(crlf_bytes)
+
+            rec, rc, g, _ = self._make_delegate_inputs(td_path)
+            rc["output_file"] = str(crlf_file)
+            rc["output_sha256"] = hashlib.sha256(crlf_bytes).hexdigest()
+            res_crlf_ok = POLICY.evaluate_delivery(
+                rec, rc, g, min_isolation="orchestrator_delegate_readonly"
+            )
+            self.assertEqual(res_crlf_ok["outcome"], "APPROVED")
+
+            rc_lf = dict(rc)
+            rc_lf["output_sha256"] = hashlib.sha256(lf_bytes).hexdigest()
+            res_lf_bad = POLICY.evaluate_delivery(
+                rec, rc_lf, g, min_isolation="orchestrator_delegate_readonly"
+            )
+            self.assertEqual(res_lf_bad["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(any("output_sha256" in r for r in res_lf_bad["blocking_reasons"]))
+
+            # 2. Delegated LGTM whose output_file contains an open [P1] finding MUST escalate (F5)
+            lgtm_with_open_p1 = (
+                "Verdict: LGTM\n\n"
+                "- [F1] [P1 Major] **Still Open**: Unresolved auth bypass.\n"
+            )
+            rec2, rc2, g2, _ = self._make_delegate_inputs(td_path, review_text=lgtm_with_open_p1)
+            rc2["verdict"] = "LGTM"
+            rec2["triage_items"] = []
+            res_lgtm_omit = POLICY.evaluate_delivery(
+                rec2, rc2, g2, min_isolation="orchestrator_delegate_readonly"
+            )
+            self.assertEqual(res_lgtm_omit["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(
+                any("omitted from delivery-record.json" in r for r in res_lgtm_omit["blocking_reasons"])
+            )
+
+            # Even if triage_items records F1 as closed, Still Open in LGTM output_file still blocks
+            rec2["triage_items"] = [
+                {
+                    "finding_id": "F1",
+                    "original_severity": "P1",
+                    "triage": "PROVEN_BUG",
+                    "status": "closed",
+                    "reviewer_confirmed_closed": True,
+                    "closed_in_tree": TREE_OID,
+                }
+            ]
+            res_lgtm_still_open = POLICY.evaluate_delivery(
+                rec2, rc2, g2, min_isolation="orchestrator_delegate_readonly"
+            )
+            self.assertEqual(res_lgtm_still_open["outcome"], "ESCALATED_TO_HUMAN")
+            self.assertTrue(
+                any("OPEN_PROVEN_BUG" in r for r in res_lgtm_still_open["blocking_reasons"])
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

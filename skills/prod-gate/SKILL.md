@@ -16,7 +16,11 @@ Read `AGENTS.md`, `docs/workflow.md`, and the preserved L2 Contract + `Non-Goals
 ## 1. Snapshot Pinning & Review Execution
 
 1. Stage the settled candidate tree (including `prod-settle` changes) without touching unrelated work. Capture full OIDs: `BASE` (`git rev-parse --verify 'HEAD^{commit}'`) and `TARGET_TREE` (`git write-tree`).
-2. Run `scripts/ext-review run --session <id> --cwd <repo-root> --req <req.md> --review-base <BASE> --review-tree <TARGET_TREE> --require-verdict --min-isolation os_readonly_sandbox`.
+2. Choose one of the two supported independent read-only review channels:
+   - **Default — CLI sandbox (`review_channel: "ext_review_cli"`, `isolation_level: "os_readonly_sandbox"`)**:
+     Run `scripts/ext-review run --session <id> --cwd <repo-root> --req <req.md> --review-base <BASE> --review-tree <TARGET_TREE> --require-verdict --min-isolation os_readonly_sandbox`, then evaluate with the default `--min-isolation os_readonly_sandbox`.
+   - **Transparent orchestrator delegate (`review_channel: "orchestrator_delegate"`, `isolation_level: "orchestrator_delegate_readonly"`)**:
+     When running inside an orchestrator host (such as T3 Code) and prioritizing live UI visibility, dispatch a cross-provider read-only review delegate against the exact `BASE` + `TARGET_TREE` and brief (`request_sha256`), verify the working tree is unchanged (`working_tree_unchanged: true`), hash the saved review output (`output_file` + `output_sha256` with `Verdict: <verdict>` on line 1 and substantive body below), record `delegate_ref`, `reviewer_provider`, `reviewer_model`, and structured `inspection_evidence` (`files_inspected` / `commands_run`), and evaluate with `scripts/delivery-policy evaluate --min-isolation orchestrator_delegate_readonly`. Always report the lower isolation level and transparency advisory honestly.
 3. Never fabricate `Verdict: LGTM` or substitute author self-review when external review fails or is unavailable (`REVIEWER_GAP` → stop and escalate).
 
 ## 2. Repro-Before-Patch 4-State Triage (`delivery-record.json`)
@@ -42,7 +46,7 @@ When a receipt returns `Verdict: Changes Requested`, record EVERY finding with i
 
 ## 4. Deterministic 3-Outcome Evaluation & Same-Tree Commit
 
-Run `scripts/delivery-policy evaluate --record <delivery-record.json> --receipt <receipt.json> --gates <gates.json>`:
+Run `scripts/delivery-policy evaluate --record <delivery-record.json> --receipt <receipt.json> --gates <gates.json>` (adding `--min-isolation orchestrator_delegate_readonly` only when evaluating a verified `orchestrator_delegate` receipt):
 1. **Priority 1 — `ESCALATED_TO_HUMAN`**: Any breaker tripped, `REVIEWER_GAP` (including `dry_run`/error/null verdict, mismatched base/tree/hash/isolation, `Changes Requested` with 0 parsed findings, or any parsed finding omitted from `delivery-record.json`), any open `PROVEN_BUG` (even if final verdict is `LGTM`), any `UNVERIFIED_RISK_OR_TRADEOFF`, any unclosed & unsigned original `P0`/`P1`, or missing/failed same-tree gate results.
 2. **Priority 2 — `APPROVED`**: Priority 1 false + valid `LGTM` + zero remaining open/waived items + same-tree gates passed.
 3. **Priority 3 — `APPROVED_WITH_LOGGED_WAIVERS`**: Priority 1 false + `>= 1` remaining unpatched/waived item (all strictly low-risk evidenced or human-signed-off for `final_tree`) + same-tree gates passed.

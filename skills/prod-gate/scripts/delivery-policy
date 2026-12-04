@@ -17,9 +17,11 @@ import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 ISOLATION_RANK: Dict[str, int] = {
+    "orchestrator_delegate_readonly": 0,
     "tool_allowlist_readonly": 1,
     "os_readonly_sandbox": 2,
 }
+VALID_REVIEW_CHANNELS = frozenset({"ext_review_cli", "orchestrator_delegate"})
 VALID_TRIAGES = frozenset(
     {
         "PROVEN_BUG",
@@ -33,6 +35,14 @@ LOW_SEVERITIES = frozenset({"P2", "Question"})
 VALID_SEVERITIES = HIGH_SEVERITIES | LOW_SEVERITIES
 VALID_VERDICTS = frozenset({"LGTM", "Changes Requested"})
 VALID_RECEIPT_STATUSES = frozenset({"ok", "deduplicated"})
+SHA256_HEX_RE = re.compile(r"[0-9a-fA-F]{64}")
+MD_PREFIX_RE = re.compile(r"^\s*(?:>+|\d+[.)](?:\s+|$)|[#*+\-]+(?:\s+|$))")
+VERDICT_LINE_RE = re.compile(
+    r"^(?:Verdict\s*:.*|LGTM|Changes\s+Requested)\s*$",
+    re.IGNORECASE,
+)
+FENCE_DELIMITER_RE = re.compile(r"^\s*(?:`{3,}|~{3,})(?:\s*[A-Za-z0-9._+-]*)?\s*$")
+NON_RATIONALE_TOKENS = frozenset({"verdict", "lgtm", "ok"})
 
 HARD_MAX_FIX_ROUNDS = 2
 HARD_SCOPE_CHURN_THRESHOLD = 150
@@ -163,7 +173,7 @@ def verify_receipt_artifacts(receipt: Dict[str, Any]) -> Tuple[Optional[str], Li
         verified_text = inline_text
         if isinstance(expected_sha, str) and expected_sha.strip():
             actual_sha = hashlib.sha256(inline_text.encode("utf-8")).hexdigest()
-            if actual_sha != expected_sha:
+            if actual_sha != expected_sha.lower():
                 errors.append(
                     "REVIEWER_GAP: inline review_text does not match receipt output_sha256"
                 )
@@ -179,14 +189,14 @@ def verify_receipt_artifacts(receipt: Dict[str, Any]) -> Tuple[Optional[str], Li
                 "REVIEWER_GAP: file-backed receipt missing required output_sha256 digest"
             )
         else:
-            file_text = p.read_text(encoding="utf-8", errors="replace")
-            actual_file_sha = hashlib.sha256(file_text.encode("utf-8")).hexdigest()
-            if actual_file_sha != expected_sha:
+            raw_bytes = p.read_bytes()
+            actual_file_sha = hashlib.sha256(raw_bytes).hexdigest()
+            if actual_file_sha != expected_sha.lower():
                 errors.append(
                     "REVIEWER_GAP: file-backed output_file digest does not match receipt output_sha256"
                 )
             elif verified_text is None:
-                verified_text = file_text
+                verified_text = raw_bytes.decode("utf-8", errors="replace")
 
     if verified_text is None and not isinstance(receipt.get("findings"), list) and not errors:
         errors.append("REVIEWER_GAP: receipt missing both review_text and output_file")
@@ -194,45 +204,43 @@ def verify_receipt_artifacts(receipt: Dict[str, Any]) -> Tuple[Optional[str], Li
     return verified_text, errors
 
 
-def parse_findings_from_receipt(
-    receipt: Dict[str, Any], verified_text: Optional[str]
+def _parse_explicit_findings(
+    explicit: Any,
 ) -> Tuple[List[Dict[str, str]], List[str]]:
-    """Extract structured findings `(finding_id, original_severity, receipt_status)` from a receipt.
+    if not isinstance(explicit, list):
+        return [], ["REVIEWER_GAP: receipt.findings must be a list"]
+    parsed: List[Dict[str, str]] = []
+    for item in explicit:
+        if not isinstance(item, dict):
+            return [], ["REVIEWER_GAP: malformed entry in receipt.findings"]
+        fid = item.get("finding_id")
+        sev = item.get("original_severity")
+        rstatus = item.get("status", "open")
+        if (
+            isinstance(fid, str)
+            and fid.strip()
+            and isinstance(sev, str)
+            and sev in VALID_SEVERITIES
+            and rstatus in ("open", "resolved")
+        ):
+            parsed.append(
+                {
+                    "finding_id": fid.strip(),
+                    "original_severity": sev,
+                    "receipt_status": rstatus,
+                }
+            )
+        else:
+            return [], ["REVIEWER_GAP: invalid entry in receipt.findings"]
+    return parsed, []
 
-    Rejects unparsed severity markers outside CommonMark fenced code blocks and
-    rejects conflicting status tags (`Resolved` + `Still Open`) on the same line.
-    """
-    explicit = receipt.get("findings")
-    if isinstance(explicit, list):
-        parsed: List[Dict[str, str]] = []
-        for item in explicit:
-            if not isinstance(item, dict):
-                return [], ["REVIEWER_GAP: malformed entry in receipt.findings"]
-            fid = item.get("finding_id")
-            sev = item.get("original_severity")
-            rstatus = item.get("status", "open")
-            if (
-                isinstance(fid, str)
-                and fid.strip()
-                and isinstance(sev, str)
-                and sev in VALID_SEVERITIES
-                and rstatus in ("open", "resolved")
-            ):
-                parsed.append(
-                    {
-                        "finding_id": fid.strip(),
-                        "original_severity": sev,
-                        "receipt_status": rstatus,
-                    }
-                )
-            else:
-                return [], ["REVIEWER_GAP: invalid entry in receipt.findings"]
-        return parsed, []
 
-    if not isinstance(verified_text, str):
-        return [], []
-
-    body_lines = verified_text.splitlines()[1:]
+def _parse_text_findings(
+    receipt: Dict[str, Any], verified_text: str
+) -> Tuple[List[Dict[str, str]], List[str]]:
+    lines = verified_text.splitlines()
+    first_non_empty_idx = next((i for i, ln in enumerate(lines) if ln.strip()), 0)
+    body_lines = lines[first_non_empty_idx + 1:]
     body = strip_fenced_code_blocks("\n".join(body_lines))
     if not body.strip():
         return [], []
@@ -241,7 +249,7 @@ def parse_findings_from_receipt(
     parse_errors: List[str] = []
     round_num = receipt.get("round", 1)
     idx = 0
-    for lineno, line in enumerate(body.splitlines(), start=2):
+    for lineno, line in enumerate(body.splitlines(), start=first_non_empty_idx + 2):
         line_match = FINDING_LINE_RE.match(line)
         markers = ANY_SEVERITY_MARKER_RE.findall(line)
         if line_match:
@@ -277,6 +285,72 @@ def parse_findings_from_receipt(
     return results, parse_errors
 
 
+def _findings_signature(items: List[Dict[str, str]]) -> List[Tuple[str, str, str]]:
+    return sorted(
+        (f["finding_id"], f["original_severity"], f["receipt_status"])
+        for f in items
+    )
+
+
+def parse_findings_from_receipt(
+    receipt: Dict[str, Any],
+    verified_text: Optional[str],
+    is_delegate: bool = False,
+) -> Tuple[List[Dict[str, str]], List[str]]:
+    """Extract structured findings `(finding_id, original_severity, receipt_status)` from a receipt.
+
+    For `orchestrator_delegate` receipts, always parse findings from `verified_text`
+    and fail closed if optional `receipt.findings` disagrees on any entry.
+    Rejects unparsed severity markers outside CommonMark fenced code blocks and
+    rejects conflicting status tags (`Resolved` + `Still Open`) on the same line.
+    """
+    explicit = receipt.get("findings")
+    if is_delegate:
+        if not isinstance(verified_text, str):
+            return [], []
+        text_findings, errors = _parse_text_findings(receipt, verified_text)
+        if explicit is not None:
+            exp_findings, exp_errors = _parse_explicit_findings(explicit)
+            errors.extend(exp_errors)
+            if not exp_errors and _findings_signature(exp_findings) != _findings_signature(text_findings):
+                errors.append(
+                    "REVIEWER_GAP: receipt.findings disagrees with findings parsed from verified output_file"
+                )
+        return text_findings, errors
+
+    if isinstance(explicit, list):
+        return _parse_explicit_findings(explicit)
+
+    if not isinstance(verified_text, str):
+        return [], []
+
+    return _parse_text_findings(receipt, verified_text)
+
+
+def has_substantive_review_body(body_lines: List[str]) -> bool:
+    """Return True iff body lines contain genuine non-verdict prose rationale."""
+    meaningful_tokens: List[str] = []
+    for raw_line in body_lines:
+        cleaned = raw_line.strip()
+        if not cleaned or FENCE_DELIMITER_RE.match(cleaned):
+            continue
+        while True:
+            nxt = MD_PREFIX_RE.sub("", cleaned, count=1).strip()
+            if nxt == cleaned:
+                break
+            cleaned = nxt
+        if not cleaned or FENCE_DELIMITER_RE.match(cleaned):
+            continue
+        plain = re.sub(r"[*_`]+", "", cleaned).strip()
+        if not plain or VERDICT_LINE_RE.match(plain):
+            continue
+        tokens = re.findall(r"[^\W_]+", plain)
+        for tok in tokens:
+            if tok.lower() not in NON_RATIONALE_TOKENS:
+                meaningful_tokens.append(tok)
+    return len(meaningful_tokens) >= 3 or sum(len(t) for t in meaningful_tokens) >= 10
+
+
 def is_valid_human_signoff(
     signoff: Any, finding_id: str, final_tree: str
 ) -> bool:
@@ -294,6 +368,37 @@ def is_valid_human_signoff(
     )
 
 
+def validate_inspection_evidence(evidence: Any) -> List[str]:
+    """Validate structured inspection_evidence for orchestrator_delegate receipts."""
+    if not isinstance(evidence, dict):
+        return [
+            "REVIEWER_GAP: orchestrator_delegate receipt missing structured inspection_evidence object"
+        ]
+    errors: List[str] = []
+    valid_entries = 0
+    for key in ("files_inspected", "commands_run"):
+        if key not in evidence or evidence[key] is None:
+            continue
+        val = evidence[key]
+        if not isinstance(val, list):
+            errors.append(
+                f"REVIEWER_GAP: inspection_evidence.{key} must be a list of non-empty strings"
+            )
+            continue
+        for idx, entry in enumerate(val):
+            if isinstance(entry, str) and entry.strip():
+                valid_entries += 1
+            else:
+                errors.append(
+                    f"REVIEWER_GAP: inspection_evidence.{key}[{idx}] must be a non-empty string"
+                )
+    if valid_entries == 0:
+        errors.append(
+            "REVIEWER_GAP: inspection_evidence must contain at least one non-empty entry in files_inspected or commands_run"
+        )
+    return errors
+
+
 def validate_receipt(
     record: Dict[str, Any],
     receipt: Dict[str, Any],
@@ -304,6 +409,15 @@ def validate_receipt(
 
     if not isinstance(receipt, dict):
         return ["REVIEWER_GAP: missing receipt"], []
+
+    raw_channel = receipt.get("review_channel")
+    if raw_channel is None:
+        review_channel: Optional[str] = "ext_review_cli"
+    elif isinstance(raw_channel, str) and raw_channel in VALID_REVIEW_CHANNELS:
+        review_channel = raw_channel
+    else:
+        review_channel = None
+        reasons.append(f"REVIEWER_GAP: unsupported review_channel {raw_channel!r}")
 
     status = receipt.get("status")
     if status not in VALID_RECEIPT_STATUSES:
@@ -324,11 +438,47 @@ def validate_receipt(
     if not final_tree or receipt.get("review_tree") != final_tree:
         reasons.append("REVIEWER_GAP: receipt review_tree does not match final_tree")
 
+    isolation = receipt.get("isolation_level")
+    is_delegate = (
+        review_channel == "orchestrator_delegate"
+        or isolation == "orchestrator_delegate_readonly"
+    )
+    if is_delegate:
+        if review_channel != "orchestrator_delegate":
+            reasons.append(
+                "REVIEWER_GAP: isolation_level 'orchestrator_delegate_readonly' requires review_channel 'orchestrator_delegate'"
+            )
+        if isolation != "orchestrator_delegate_readonly":
+            reasons.append(
+                f"REVIEWER_GAP: orchestrator_delegate receipt must declare isolation_level 'orchestrator_delegate_readonly' (got {isolation!r})"
+            )
+
     expected_req_hash = record.get("expected_request_sha256")
-    if expected_req_hash and receipt.get("request_sha256") != expected_req_hash:
+    receipt_req_hash = receipt.get("request_sha256")
+    if is_delegate:
+        valid_expected = isinstance(expected_req_hash, str) and bool(
+            SHA256_HEX_RE.fullmatch(expected_req_hash)
+        )
+        valid_receipt = isinstance(receipt_req_hash, str) and bool(
+            SHA256_HEX_RE.fullmatch(receipt_req_hash)
+        )
+        if not valid_expected:
+            reasons.append(
+                "REVIEWER_GAP: orchestrator_delegate requires valid 64-hex SHA-256 expected_request_sha256 in delivery record"
+            )
+        if not valid_receipt:
+            reasons.append(
+                "REVIEWER_GAP: orchestrator_delegate requires valid 64-hex SHA-256 request_sha256 in receipt"
+            )
+        if (
+            valid_expected
+            and valid_receipt
+            and receipt_req_hash.lower() != expected_req_hash.lower()
+        ):
+            reasons.append("REVIEWER_GAP: receipt request_sha256 mismatch")
+    elif expected_req_hash and receipt_req_hash != expected_req_hash:
         reasons.append("REVIEWER_GAP: receipt request_sha256 mismatch")
 
-    isolation = receipt.get("isolation_level")
     if (
         isolation not in ISOLATION_RANK
         or min_isolation not in ISOLATION_RANK
@@ -342,10 +492,78 @@ def validate_receipt(
     verified_text, artifact_errors = verify_receipt_artifacts(receipt)
     reasons.extend(artifact_errors)
 
-    if verdict == "Changes Requested":
-        parsed_findings, parse_errors = parse_findings_from_receipt(receipt, verified_text)
+    # Validate that verified review text's first non-empty line matches Verdict: <verdict>
+    if verified_text is not None:
+        text_lines = verified_text.splitlines()
+        first_non_empty_idx = next(
+            (i for i, ln in enumerate(text_lines) if ln.strip()),
+            None,
+        )
+        if first_non_empty_idx is None:
+            reasons.append("REVIEWER_GAP: verified review output is empty")
+        elif verdict in VALID_VERDICTS:
+            expected_header = f"Verdict: {verdict}"
+            actual_header = text_lines[first_non_empty_idx].strip()
+            if actual_header != expected_header:
+                reasons.append(
+                    f"REVIEWER_GAP: review output verdict header {actual_header!r} "
+                    f"does not match receipt verdict {verdict!r}"
+                )
+
+    if is_delegate:
+        for req_field in ("delegate_ref", "reviewer_provider", "reviewer_model"):
+            val = receipt.get(req_field)
+            if not isinstance(val, str) or not val.strip():
+                reasons.append(
+                    f"REVIEWER_GAP: orchestrator_delegate receipt missing non-empty {req_field}"
+                )
+
+        if receipt.get("working_tree_unchanged") is not True:
+            reasons.append(
+                "REVIEWER_GAP: orchestrator_delegate receipt must confirm working_tree_unchanged is true"
+            )
+
+        out_file = receipt.get("output_file")
+        if not isinstance(out_file, str) or not out_file.strip():
+            reasons.append(
+                "REVIEWER_GAP: orchestrator_delegate receipt requires a verified output_file"
+            )
+
+        out_sha = receipt.get("output_sha256")
+        if not isinstance(out_sha, str) or not SHA256_HEX_RE.fullmatch(out_sha):
+            reasons.append(
+                "REVIEWER_GAP: orchestrator_delegate receipt requires valid 64-hex SHA-256 output_sha256 digest"
+            )
+
+        if verified_text is None:
+            if not artifact_errors:
+                reasons.append(
+                    "REVIEWER_GAP: orchestrator_delegate receipt requires verified output_file"
+                )
+        else:
+            text_lines = verified_text.splitlines()
+            first_non_empty_idx = next(
+                (i for i, ln in enumerate(text_lines) if ln.strip()),
+                None,
+            )
+            if first_non_empty_idx is not None:
+                if verdict in VALID_VERDICTS and first_non_empty_idx > 0:
+                    reasons.append(
+                        f"REVIEWER_GAP: orchestrator_delegate review output must place 'Verdict: {verdict}' on line 1"
+                    )
+                if not has_substantive_review_body(text_lines[first_non_empty_idx + 1:]):
+                    reasons.append(
+                        "REVIEWER_GAP: orchestrator_delegate review output missing substantive non-verdict review content after line 1"
+                    )
+
+        reasons.extend(validate_inspection_evidence(receipt.get("inspection_evidence")))
+
+    if verdict == "Changes Requested" or (is_delegate and verdict == "LGTM"):
+        parsed_findings, parse_errors = parse_findings_from_receipt(
+            receipt, verified_text, is_delegate=is_delegate
+        )
         reasons.extend(parse_errors)
-        if not parsed_findings and not parse_errors:
+        if verdict == "Changes Requested" and not parsed_findings and not parse_errors:
             reasons.append(
                 "REVIEWER_GAP: Changes Requested receipt contains zero identifiable findings"
             )
@@ -433,6 +651,19 @@ def evaluate_delivery(
     # 1. Receipt validation
     receipt_errors, final_receipt_findings = validate_receipt(record, receipt, min_isolation)
     blocking_reasons.extend(receipt_errors)
+    if isinstance(receipt, dict):
+        raw_channel = receipt.get("review_channel")
+        eff_channel = "ext_review_cli" if raw_channel is None else raw_channel
+        eff_isolation = receipt.get("isolation_level")
+        if (
+            eff_channel == "orchestrator_delegate"
+            or eff_isolation == "orchestrator_delegate_readonly"
+        ):
+            advisories.append(
+                f"Review channel transparency: review_channel={eff_channel!r}, "
+                f"isolation_level={eff_isolation!r} (below 'os_readonly_sandbox'; "
+                "read-only enforcement relies on orchestrator delegation and verified working_tree_unchanged)"
+            )
     final_open_finding_ids = {
         f["finding_id"]
         for f in final_receipt_findings

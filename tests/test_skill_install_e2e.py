@@ -18,6 +18,7 @@ CORE_SKILLS = (
     "prod-settle",
     "prod-verify",
     "prod-gate",
+    "prod-ship",
 )
 FORBIDDEN_BUSINESS_TERMS = (
     r"\bvm-platform\b",
