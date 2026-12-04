@@ -4,11 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkDocs } from "../skills/repo-bootstrap/assets/gates/check-docs.mjs";
+import { checkDocs } from "../skills/prod-bootstrap/assets/gates/check-docs.mjs";
 
 const CONFIG_TEMPLATE_PATH = fileURLToPath(
   new URL(
-    "../skills/repo-bootstrap/assets/gates/egm-docs.config.json.tmpl",
+    "../skills/prod-bootstrap/assets/gates/egm-docs.config.json.tmpl",
     import.meta.url,
   ),
 );

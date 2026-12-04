@@ -11,13 +11,13 @@ import unittest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILLS_DIR = REPO_ROOT / "skills"
 CORE_SKILLS = (
-    "repo-bootstrap",
-    "grill-to-plan",
-    "repro-first-bugfix",
-    "blast-radius-audit",
-    "egm-settle",
-    "verify-by-matrix",
-    "delivery-gate",
+    "prod-bootstrap",
+    "prod-grill",
+    "prod-repro",
+    "prod-audit",
+    "prod-settle",
+    "prod-verify",
+    "prod-gate",
 )
 FORBIDDEN_BUSINESS_TERMS = (
     r"\bvm-platform\b",
@@ -40,9 +40,9 @@ class SkillInstallAndHygieneE2ETests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             install_root = Path(td)
 
-            # 1. Standalone delivery-gate install -> ext-review --dry-run + delivery-policy
-            dg_dst = install_root / ".agents" / "skills" / "delivery-gate"
-            shutil.copytree(SKILLS_DIR / "delivery-gate", dg_dst)
+            # 1. Standalone prod-gate install -> ext-review --dry-run + delivery-policy
+            dg_dst = install_root / ".agents" / "skills" / "prod-gate"
+            shutil.copytree(SKILLS_DIR / "prod-gate", dg_dst)
 
             fake_codex = install_root / "fake-codex"
             fake_codex.write_text("#!/usr/bin/python3\n", encoding="utf-8")
@@ -74,18 +74,18 @@ class SkillInstallAndHygieneE2ETests(unittest.TestCase):
             self.assertEqual(res_dry.returncode, 0, res_dry.stderr)
             self.assertEqual(json.loads(res_dry.stdout)["status"], "dry_run")
 
-            # 2. Standalone grill-to-plan install -> owns assets/plan-L2.md.tmpl without repo-bootstrap
-            gtp_dst = install_root / ".agents" / "skills" / "grill-to-plan"
-            shutil.copytree(SKILLS_DIR / "grill-to-plan", gtp_dst)
+            # 2. Standalone prod-grill install -> owns assets/plan-L2.md.tmpl without prod-bootstrap
+            gtp_dst = install_root / ".agents" / "skills" / "prod-grill"
+            shutil.copytree(SKILLS_DIR / "prod-grill", gtp_dst)
             l2_tmpl = gtp_dst / "assets" / "plan-L2.md.tmpl"
             self.assertTrue(l2_tmpl.is_file())
             l2_text = l2_tmpl.read_text(encoding="utf-8")
             for heading in ("## 1.", "## 2.", "## 3.", "## 4.", "## 5."):
                 self.assertIn(heading, l2_text)
 
-            # 3. Standalone repo-bootstrap install -> instantiate assets and run check-docs.mjs
-            rb_dst = install_root / ".agents" / "skills" / "repo-bootstrap"
-            shutil.copytree(SKILLS_DIR / "repo-bootstrap", rb_dst)
+            # 3. Standalone prod-bootstrap install -> instantiate assets and run check-docs.mjs
+            rb_dst = install_root / ".agents" / "skills" / "prod-bootstrap"
+            shutil.copytree(SKILLS_DIR / "prod-bootstrap", rb_dst)
             target_repo = install_root / "bootstrapped-repo"
             (target_repo / "src" / "app").mkdir(parents=True)
             (target_repo / "docs").mkdir(parents=True)
@@ -151,7 +151,7 @@ class SkillInstallAndHygieneE2ETests(unittest.TestCase):
             res_dry = subprocess.run(
                 [
                     sys.executable, "-I",
-                    str(SKILLS_DIR / "delivery-gate" / "scripts" / "ext-review"),
+                    str(SKILLS_DIR / "prod-gate" / "scripts" / "ext-review"),
                     "run", "--session", "py1", "--cwd", str(py_repo), "--req", str(req), "--dry-run",
                 ],
                 env={

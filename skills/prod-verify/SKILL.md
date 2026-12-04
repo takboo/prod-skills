@@ -1,5 +1,5 @@
 ---
-name: verify-by-matrix
+name: prod-verify
 description: >-
   Run the union of change-scoped verification checks defined in docs/workflow.md
   against the exact candidate Git tree, clean up test artifacts, and report

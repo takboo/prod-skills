@@ -19,9 +19,9 @@ Install all skills or pick a single self-contained skill via the open [Agent Ski
 npx skills add takboo/prod-skills
 
 # Or install a single self-contained skill (scripts & templates travel with it)
-npx skills add takboo/prod-skills --skill delivery-gate
-npx skills add takboo/prod-skills --skill repo-bootstrap
-npx skills add takboo/prod-skills --skill grill-to-plan
+npx skills add takboo/prod-skills --skill prod-gate
+npx skills add takboo/prod-skills --skill prod-bootstrap
+npx skills add takboo/prod-skills --skill prod-grill
 ```
 
 You can also symlink or copy `skills/*` into `~/.agents/skills/`, `~/.claude/skills/`, `~/.codex/skills/`, `~/.cursor/skills/`, or pin them inside a repo's `.agents/skills/`.
@@ -41,24 +41,24 @@ You can also symlink or copy `skills/*` into `~/.agents/skills/`, `~/.claude/ski
 ## The Spine (Idea → Ship, Same-Tree Verified)
 
 ```text
-[Bootstrap]         [Align & Probe]       [Implement]            [Pre-Approval Settlement]
-repo-bootstrap ──▶ grill-to-plan ──▶ repro-first-bugfix ──▶ blast-radius-audit
-                        │                  (TDD slices)             │
-               (unknown external                                    ▼
-                 assumptions?)                               egm-settle (L2→L1 + delete L2)
-               Gate A: handoff.json                          ※ preserve L2 text/SHA for review
-               Gate B: docs/plans/                                  │
-                                                                    ▼ (same candidate tree)
-                                                      verify-by-matrix ◀──▶ delivery-gate
-                                                                                  │
-                                                                                  ▼
-                                                                    git commit (HEAD^ & HEAD^{tree})
+[Bootstrap]        [Align & Probe]     [Implement]        [Pre-Approval Settlement]
+prod-bootstrap ──▶ prod-grill      ──▶ prod-repro     ──▶ prod-audit
+                       │               (TDD slices)           │
+              (unknown external                               ▼
+                assumptions?)                          prod-settle (L2→L1 + delete L2)
+              Gate A: handoff.json                     ※ preserve L2 text/SHA for review
+              Gate B: docs/plans/                             │
+                                                              ▼ (same candidate tree)
+                                                 prod-verify ◀──▶ prod-gate
+                                                                      │
+                                                                      ▼
+                                                        git commit (HEAD^ & HEAD^{tree})
 ```
 
 **Proportionality (no ceremony for small work)**:
-- **Level 0 (single bug / doc fix)**: `repro-first-bugfix` → `verify-by-matrix`. No L2 plan.
-- **Level 1 (small single-module tweak, ≤ 150 lines)**: align contract + Non-Goals in chat → TDD → `verify-by-matrix` → optional `delivery-gate`. No L2 plan.
-- **Level 2 (cross-module / schema / external boundary)**: full spine with `grill-to-plan` (Gate A/B) → `egm-settle` → `verify-by-matrix` + `delivery-gate`.
+- **Level 0 (single bug / doc fix)**: `prod-repro` → `prod-verify`. No L2 plan.
+- **Level 1 (small single-module tweak, ≤ 150 lines)**: align contract + Non-Goals in chat → TDD → `prod-verify` → optional `prod-gate`. No L2 plan.
+- **Level 2 (cross-module / schema / external boundary)**: full spine with `prod-grill` (Gate A/B) → `prod-settle` → `prod-verify` + `prod-gate`.
 
 ---
 
@@ -66,14 +66,14 @@ repo-bootstrap ──▶ grill-to-plan ──▶ repro-first-bugfix ──▶ bl
 
 | Skill | Role | Self-Contained Assets / Scripts |
 | :--- | :--- | :--- |
-| **`repo-bootstrap`** | One-time non-destructive setup of `AGENTS.md`, EGM doc hierarchy, verification matrix, and optional gate scripts | `assets/docs/*`, `assets/gates/*`, `assets/runtime/mise.toml.tmpl` |
-| **`grill-to-plan`** | Codebase-grounded interview (`grill-me`) → Gate A probe check (`handoff.json`) → Gate B 5-section ephemeral L2 plan with binding `Non-Goals` | `assets/plan-L2.md.tmpl` |
-| **`repro-first-bugfix`** | Failing repro before editing, minimal root-cause diff, revert falsified guesses before trying another hypothesis | — |
-| **`blast-radius-audit`** | Read-only 5-axis risk audit: callers, lossless persistence, security/isolation guards, rollback & cross-repo boundary, EGM anti-drift | — |
-| **`egm-settle`** | Settle L2 contracts into L1 docs, delete L2 plan & index entry, audit L3 RFCs, and graduate recurring bugs into executable invariants **before** final review | — |
-| **`verify-by-matrix`** | Run the union of affected `docs/workflow.md` matrix rows against the exact candidate tree and report honest evidence levels | — |
-| **`delivery-gate`** | Immutable `BASE`+`TARGET_TREE` external read-only review, 4-state Repro-Before-Patch triage, 2-fix circuit breaker, and deterministic 3-outcome derivation | `scripts/ext-review`, `scripts/delivery-policy` |
-| **`antigravity-swarm`** *(optional)* | Thin coordinator adapter mapping `delivery-gate` onto Antigravity `/swarm` with zero dev↔reviewer direct loops | — |
+| **`prod-bootstrap`** | One-time non-destructive setup of `AGENTS.md`, EGM doc hierarchy, verification matrix, and optional gate scripts | `assets/docs/*`, `assets/gates/*`, `assets/runtime/mise.toml.tmpl` |
+| **`prod-grill`** | Codebase-grounded interview (`grill-me`) → Gate A probe check (`handoff.json`) → Gate B 5-section ephemeral L2 plan with binding `Non-Goals` | `assets/plan-L2.md.tmpl` |
+| **`prod-repro`** | Failing repro before editing, minimal root-cause diff, revert falsified guesses before trying another hypothesis | — |
+| **`prod-audit`** | Read-only 5-axis risk audit: callers, lossless persistence, security/isolation guards, rollback & cross-repo boundary, EGM anti-drift | — |
+| **`prod-settle`** | Settle L2 contracts into L1 docs, delete L2 plan & index entry, audit L3 RFCs, and graduate recurring bugs into executable invariants **before** final review | — |
+| **`prod-verify`** | Run the union of affected `docs/workflow.md` matrix rows against the exact candidate tree and report honest evidence levels | — |
+| **`prod-gate`** | Immutable `BASE`+`TARGET_TREE` external read-only review, 4-state Repro-Before-Patch triage, 2-fix circuit breaker, and deterministic 3-outcome derivation | `scripts/ext-review`, `scripts/delivery-policy` |
+| **`prod-swarm`** *(optional)* | Thin coordinator adapter mapping `prod-gate` onto Antigravity `/swarm` with zero dev↔reviewer direct loops | — |
 
 ---
 
@@ -86,7 +86,7 @@ repo-bootstrap ──▶ grill-to-plan ──▶ repro-first-bugfix ──▶ bl
 | **`check-docs.mjs`** *(optional reference gate)* | **Node.js (zero npm deps)** | Parameterized via `egm-docs.config.json`. Non-Node repos may run it via Node or declare their own native doc check in `docs/workflow.md`. |
 | **`check-invariants.mjs` / `design-lint.mjs`** *(optional)* | Node.js + repo devDeps (`@babel/parser` / `postcss`) | JS/TS/JSX AST scanner with pluggable `invariants.rules.mjs` and paired positive/negative fixtures. |
 
-Harness setup guides: [Claude Code](docs/adapters/claude-code.md) · [Codex CLI](docs/adapters/codex.md) · [T3 Code](docs/adapters/t3-code.md) · [Antigravity `/swarm`](skills/antigravity-swarm/SKILL.md).
+Harness setup guides: [Claude Code](docs/adapters/claude-code.md) · [Codex CLI](docs/adapters/codex.md) · [T3 Code](docs/adapters/t3-code.md) · [Antigravity `/swarm`](skills/prod-swarm/SKILL.md).
 
 ---
 

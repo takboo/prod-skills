@@ -1,5 +1,5 @@
 ---
-name: blast-radius-audit
+name: prod-audit
 description: >-
   Perform a read-only 5-axis blast-radius audit covering cross-module callers,
   lossless persistence, security and isolation guards, rollback and cross-repo
@@ -8,7 +8,7 @@ description: >-
 
 # Blast-Radius Audit
 
-Read-only audit run before cross-module coding (risk preview) or after implementation and before `egm-settle`. Load `AGENTS.md`, `docs/workflow.md`, `docs/README.md`, and affected module `README.md` files first. **Never replace repository-specific `AGENTS.md` red lines with generic defaults.**
+Read-only audit run before cross-module coding (risk preview) or after implementation and before `prod-settle`. Load `AGENTS.md`, `docs/workflow.md`, `docs/README.md`, and affected module `README.md` files first. **Never replace repository-specific `AGENTS.md` red lines with generic defaults.**
 
 ## 5-Axis Audit Checklist
 

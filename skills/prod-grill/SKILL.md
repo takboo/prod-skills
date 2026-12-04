@@ -1,5 +1,5 @@
 ---
-name: grill-to-plan
+name: prod-grill
 description: >-
   Run a codebase-grounded requirements interview (grill-me), gate unverified
   external assumptions behind a feasibility probe handoff.json (Gate A), and
@@ -8,7 +8,7 @@ description: >-
 
 # Grill to Plan
 
-Use this skill for **Level 2** changes: cross-module interface changes, persistent schema migrations, new external/hardware integrations, or high-security-risk work. Skip for Level 0 single bugs (`repro-first-bugfix`) and Level 1 small single-module tweaks (≤ 150 lines, aligned in chat without an L2 file).
+Use this skill for **Level 2** changes: cross-module interface changes, persistent schema migrations, new external/hardware integrations, or high-security-risk work. Skip for Level 0 single bugs (`prod-repro`) and Level 1 small single-module tweaks (≤ 150 lines, aligned in chat without an L2 file).
 
 ## Step 1: Ground in L1 Reality (Read-Only)
 

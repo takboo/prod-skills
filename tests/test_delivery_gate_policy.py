@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-POLICY_PATH = REPO_ROOT / "skills" / "delivery-gate" / "scripts" / "delivery-policy"
+POLICY_PATH = REPO_ROOT / "skills" / "prod-gate" / "scripts" / "delivery-policy"
 
 
 def load_policy_module():

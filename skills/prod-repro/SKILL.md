@@ -1,5 +1,5 @@
 ---
-name: repro-first-bugfix
+name: prod-repro
 description: >-
   Reproduce code defects and checker misses before editing, apply minimal
   root-cause fixes without stacking patches on falsified guesses, and select

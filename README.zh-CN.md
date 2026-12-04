@@ -19,9 +19,9 @@
 npx skills add takboo/prod-skills
 
 # 或按需单装任意自包含技能
-npx skills add takboo/prod-skills --skill delivery-gate
-npx skills add takboo/prod-skills --skill repo-bootstrap
-npx skills add takboo/prod-skills --skill grill-to-plan
+npx skills add takboo/prod-skills --skill prod-gate
+npx skills add takboo/prod-skills --skill prod-bootstrap
+npx skills add takboo/prod-skills --skill prod-grill
 ```
 
 也可直接软链或复制到 `~/.agents/skills/`、`~/.claude/skills/`、`~/.codex/skills/`、`~/.cursor/skills/`，或钉死在项目仓库的 `.agents/skills/` 中随 Git 共享。
@@ -41,24 +41,24 @@ npx skills add takboo/prod-skills --skill grill-to-plan
 ## 交付主干（想法 → 同树验真提交）
 
 ```text
-[项目初始化]        [访谈与探针]          [TDD 实现]             [审批前沉降]
-repo-bootstrap ──▶ grill-to-plan ──▶ repro-first-bugfix ──▶ blast-radius-audit
-                        │                  (纵向切片)                │
-                 (存在未知外部假设?)                                 ▼
-                 Gate A: handoff.json                        egm-settle (L2→L1 + 删 L2)
-                 Gate B: docs/plans/                         ※ 先保全 L2 原文/SHA 供外审
-                                                                     │
-                                                                     ▼ (精确同一候选树)
-                                                       verify-by-matrix ◀──▶ delivery-gate
-                                                                                   │
-                                                                                   ▼
-                                                                     git commit (双检 HEAD^ 与 HEAD^{tree})
+[项目初始化]        [访谈与探针]         [TDD 实现]          [审批前沉降]
+prod-bootstrap ──▶ prod-grill      ──▶ prod-repro     ──▶ prod-audit
+                       │               (纵向切片)             │
+                (存在未知外部假设?)                           ▼
+                Gate A: handoff.json                   prod-settle (L2→L1 + 删 L2)
+                Gate B: docs/plans/                    ※ 先保全 L2 原文/SHA 供外审
+                                                              │
+                                                              ▼ (精确同一候选树)
+                                                 prod-verify ◀──▶ prod-gate
+                                                                      │
+                                                                      ▼
+                                                        git commit (双检 HEAD^ 与 HEAD^{tree})
 ```
 
 **三级启动门槛（小改动零仪式）**：
-- **Level 0（单点 Bug / 文档纠偏）**：`repro-first-bugfix` → `verify-by-matrix`，不写 L2。
-- **Level 1（单模块清晰微调，≤ 150 行）**：对话对齐契约与 `Non-Goals` → TDD → `verify-by-matrix` → 按需 `delivery-gate`，不写 L2。
-- **Level 2（跨模块 / Schema 迁移 / 外部边界）**：走完整主干 `grill-to-plan`（Gate A/B）→ `egm-settle` → `verify-by-matrix` + `delivery-gate`。
+- **Level 0（单点 Bug / 文档纠偏）**：`prod-repro` → `prod-verify`，不写 L2。
+- **Level 1（单模块清晰微调，≤ 150 行）**：对话对齐契约与 `Non-Goals` → TDD → `prod-verify` → 按需 `prod-gate`，不写 L2。
+- **Level 2（跨模块 / Schema 迁移 / 外部边界）**：走完整主干 `prod-grill`（Gate A/B）→ `prod-settle` → `prod-verify` + `prod-gate`。
 
 ---
 
@@ -66,14 +66,14 @@ repo-bootstrap ──▶ grill-to-plan ──▶ repro-first-bugfix ──▶ bl
 
 | Skill | 职责 | 自包含脚本 / 资产 |
 | :--- | :--- | :--- |
-| **`repo-bootstrap`** | 增量无损初始化 `AGENTS.md`、EGM 四层文档、改动面矩阵与可选门禁模板 | `assets/docs/*`、`assets/gates/*`、`assets/runtime/mise.toml.tmpl` |
-| **`grill-to-plan`** | 先读 L1 再访谈（`grill-me`）→ Gate A 探针解锁（`handoff.json`）→ Gate B 生成带硬 `Non-Goals` 的 5 段式 L2 计划 | `assets/plan-L2.md.tmpl` |
-| **`repro-first-bugfix`** | 改代码前先出失败证据，最小根因修复，假设证伪先回滚再换方案 | — |
-| **`blast-radius-audit`** | 只读 5 维影响面审计：跨模块调用方、无损持久化、安全隔离守卫、回滚与跨仓边界、EGM 防漂移 | — |
-| **`egm-settle`** | 在最终外审**之前**将 L2 沉降进 L1、删 L2 与索引、巡检 L3 RFC 并按需沉淀 `Code-as-Memory` 规则 | — |
-| **`verify-by-matrix`** | 对精确候选树运行 `docs/workflow.md` 受影响矩阵行的并集，如实汇报退出码与证据等级 | — |
-| **`delivery-gate`** | 不可变 `BASE`+`TARGET_TREE` 只读外审、四态 Repro-Before-Patch 裁决、2 次修复熔断与三终态确定性推导 | `scripts/ext-review`、`scripts/delivery-policy` |
-| **`antigravity-swarm`** *(可选)* | 面向 Antigravity `/swarm` 的极薄协调器适配层（保持开发与外部评审零直连） | — |
+| **`prod-bootstrap`** | 增量无损初始化 `AGENTS.md`、EGM 四层文档、改动面矩阵与可选门禁模板 | `assets/docs/*`、`assets/gates/*`、`assets/runtime/mise.toml.tmpl` |
+| **`prod-grill`** | 先读 L1 再访谈（`grill-me`）→ Gate A 探针解锁（`handoff.json`）→ Gate B 生成带硬 `Non-Goals` 的 5 段式 L2 计划 | `assets/plan-L2.md.tmpl` |
+| **`prod-repro`** | 改代码前先出失败证据，最小根因修复，假设证伪先回滚再换方案 | — |
+| **`prod-audit`** | 只读 5 维影响面审计：跨模块调用方、无损持久化、安全隔离守卫、回滚与跨仓边界、EGM 防漂移 | — |
+| **`prod-settle`** | 在最终外审**之前**将 L2 沉降进 L1、删 L2 与索引、巡检 L3 RFC 并按需沉淀 `Code-as-Memory` 规则 | — |
+| **`prod-verify`** | 对精确候选树运行 `docs/workflow.md` 受影响矩阵行的并集，如实汇报退出码与证据等级 | — |
+| **`prod-gate`** | 不可变 `BASE`+`TARGET_TREE` 只读外审、四态 Repro-Before-Patch 裁决、2 次修复熔断与三终态确定性推导 | `scripts/ext-review`、`scripts/delivery-policy` |
+| **`prod-swarm`** *(可选)* | 面向 Antigravity `/swarm` 的极薄协调器适配层（保持开发与外部评审零直连） | — |
 
 ---
 
@@ -86,7 +86,7 @@ repo-bootstrap ──▶ grill-to-plan ──▶ repro-first-bugfix ──▶ bl
 | **`check-docs.mjs`** *(可选参考文档门禁)* | **Node.js（零 npm 依赖）** | 通过 `egm-docs.config.json` 参数化。非 Node 仓库可用系统 Node 运行，或在 `docs/workflow.md` 登记原生文档检查命令。 |
 | **`check-invariants.mjs` / `design-lint.mjs`** *(可选)* | Node.js + 项目 devDeps（`@babel/parser` / `postcss`） | JS/TS/JSX AST 扫描引擎，配可插拔 `invariants.rules.mjs` 与成对正/负向夹具单测。 |
 
-宿主适配指南：[Claude Code](docs/adapters/claude-code.md) · [Codex CLI](docs/adapters/codex.md) · [T3 Code](docs/adapters/t3-code.md) · [Antigravity `/swarm`](skills/antigravity-swarm/SKILL.md)。
+宿主适配指南：[Claude Code](docs/adapters/claude-code.md) · [Codex CLI](docs/adapters/codex.md) · [T3 Code](docs/adapters/t3-code.md) · [Antigravity `/swarm`](skills/prod-swarm/SKILL.md)。
 
 ---
 

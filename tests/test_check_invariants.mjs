@@ -7,7 +7,7 @@ import {
   inspectInvariants,
   noInsecureTlsRule,
   noNonportablePgidKillRule,
-} from "../skills/repo-bootstrap/assets/gates/check-invariants.mjs";
+} from "../skills/prod-bootstrap/assets/gates/check-invariants.mjs";
 
 async function resolveBabelParser() {
   try {

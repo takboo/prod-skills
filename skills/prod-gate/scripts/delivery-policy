@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Deterministic MECE delivery-gate outcome evaluator (prod-skills).
+"""Deterministic MECE prod-gate outcome evaluator (prod-skills).
 
 Single-file Python 3 stdlib evaluator implementing the Priority 1 -> 2 -> 3 ->
 else fallback policy, Repro-Before-Patch 4-state triage checks, original
@@ -446,7 +446,7 @@ def evaluate_delivery(
 
     # 2. Same-tree gate verification
     if not isinstance(gates, dict) or gates.get("passed") is not True:
-        blocking_reasons.append("GATES_FAILED: full verify-by-matrix gates did not pass")
+        blocking_reasons.append("GATES_FAILED: full prod-verify gates did not pass")
     elif gates.get("tree") != final_tree:
         blocking_reasons.append(
             f"GATES_TREE_MISMATCH: gates tree {gates.get('tree')!r} != final_tree {final_tree!r}"
@@ -633,7 +633,7 @@ def evaluate_delivery(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Deterministic delivery-gate outcome evaluator (prod-skills)."
+        description="Deterministic prod-gate outcome evaluator (prod-skills)."
     )
     sub = parser.add_subparsers(dest="subcmd", required=True)
     p_eval = sub.add_parser("evaluate", help="Evaluate final delivery outcome")

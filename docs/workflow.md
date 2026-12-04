@@ -15,9 +15,9 @@ Take the union of all rows matching touched files and callers.
 
 | Change Surface | Mandatory Commands | Key Failure Assertions | Evidence Level |
 | :--- | :--- | :--- | :--- |
-| Documentation & doc gate (`README*.md`, `AGENTS.md`, `docs/`, `egm-docs.config.json`, `skills/repo-bootstrap/assets/gates/check-docs.mjs`, `skills/repo-bootstrap/assets/gates/egm-docs.config.json.tmpl`) | `npm run test:docs` and `node skills/repo-bootstrap/assets/gates/check-docs.mjs .` | Zero dead local links, valid `#anchor` headings, zero orphan RFCs, `.agents` skipped by default | Local Behavioral |
+| Documentation & doc gate (`README*.md`, `AGENTS.md`, `docs/`, `egm-docs.config.json`, `skills/prod-bootstrap/assets/gates/check-docs.mjs`, `skills/prod-bootstrap/assets/gates/egm-docs.config.json.tmpl`) | `npm run test:docs` and `node skills/prod-bootstrap/assets/gates/check-docs.mjs .` | Zero dead local links, valid `#anchor` headings, zero orphan RFCs, `.agents` skipped by default | Local Behavioral |
 | Skills, templates, `ext-review` & `delivery-policy` (`skills/`, `tests/test_*.py`) | `npm run test:py` | Self-contained single-skill install, harness-agnostic core skills, fail-closed `ext-review` isolation, deterministic `delivery-policy` outcomes | Local Behavioral |
-| Optional JS/TS AST invariant gate (`skills/repo-bootstrap/assets/gates/check-invariants.mjs`, `tests/test_check_invariants.mjs`) | `npm run test:js` *(conditional: requires devDependency `@babel/parser` via `npm install`)* | AST invariant rules pass paired positive/negative fixtures | Local Behavioral |
+| Optional JS/TS AST invariant gate (`skills/prod-bootstrap/assets/gates/check-invariants.mjs`, `tests/test_check_invariants.mjs`) | `npm run test:js` *(conditional: requires devDependency `@babel/parser` via `npm install`)* | AST invariant rules pass paired positive/negative fixtures | Local Behavioral |
 
 ## Definition of Done
 

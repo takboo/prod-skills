@@ -11,7 +11,7 @@ import time
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-EXT_REVIEW = REPO_ROOT / "skills" / "delivery-gate" / "scripts" / "ext-review"
+EXT_REVIEW = REPO_ROOT / "skills" / "prod-gate" / "scripts" / "ext-review"
 
 
 def init_git_repo(repo_dir: Path) -> tuple[str, str]:

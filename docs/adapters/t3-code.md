@@ -1,6 +1,6 @@
 # Using `prod-skills` with T3 Code
 
-In **T3 Code**, you have **two complementary ways** to run external reviews under `delivery-gate`, depending on whether you prioritize **live UI visibility** or **strict OS-level CLI sandboxing**:
+In **T3 Code**, you have **two complementary ways** to run external reviews under `prod-gate`, depending on whether you prioritize **live UI visibility** or **strict OS-level CLI sandboxing**:
 
 ## Mode 1: T3 Native `delegate_task` (`role: "review"`) — Live Visible in T3 UI *(Recommended for interactive sessions)*
 
@@ -14,10 +14,10 @@ To watch the external reviewer's live reasoning, `git diff` commands, and findin
    - `role: "review"`
    - `target: { providerInstanceId: "<codex-provider>", model: "<gpt-model>", options: { reasoningEffort: "high" } }`
    - Include the exact `BASE`, `TARGET_TREE`, repo-wide `git diff` command, Contract, and `Non-Goals` in `task`, requiring `Verdict: LGTM` or `Verdict: Changes Requested` on line 1.
-4. Feed the child reviewer's structured result + your `delivery-record.json` + same-tree gate results into `skills/delivery-gate/scripts/delivery-policy evaluate` to enforce the exact Priority 1 → 2 → 3 → `else` MECE rules, `max_fix_rounds = 2`, and original-severity P0/P1 protections.
+4. Feed the child reviewer's structured result + your `delivery-record.json` + same-tree gate results into `skills/prod-gate/scripts/delivery-policy evaluate` to enforce the exact Priority 1 → 2 → 3 → `else` MECE rules, `max_fix_rounds = 2`, and original-severity P0/P1 protections.
 5. For follow-up rounds, open a new `delegate_task` with the prior findings, new tree OID, and delta diff (preserving `fix_attempts_used`).
 
-## Mode 2: Bundled `skills/delivery-gate/scripts/ext-review` CLI — Strict OS Read-Only Sandbox
+## Mode 2: Bundled `skills/prod-gate/scripts/ext-review` CLI — Strict OS Read-Only Sandbox
 
 Use `ext-review` directly when you need hardened subprocess isolation (`-s read-only --strict-config --ignore-user-config --ignore-rules`, zero MCP/hooks/plugins, immutable `output_sha256` receipts) or when running identically across Claude Code, Codex CLI, Cursor, and CI.
 

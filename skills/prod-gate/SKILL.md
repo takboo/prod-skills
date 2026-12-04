@@ -1,5 +1,5 @@
 ---
-name: delivery-gate
+name: prod-gate
 description: >-
   Gate non-trivial deliveries using immutable BASE+TARGET_TREE read-only
   external review (scripts/ext-review), Repro-Before-Patch 4-state triage,
@@ -9,13 +9,13 @@ description: >-
 
 # Delivery Gate
 
-Read `AGENTS.md`, `docs/workflow.md`, and the preserved L2 Contract + `Non-Goals` (from `BASE` or pre-`egm-settle` snapshot) first. All scripts below live inside **this skill's `scripts/` directory**:
+Read `AGENTS.md`, `docs/workflow.md`, and the preserved L2 Contract + `Non-Goals` (from `BASE` or pre-`prod-settle` snapshot) first. All scripts below live inside **this skill's `scripts/` directory**:
 - `scripts/ext-review` — read-only external review runner + immutable receipt store (`run` / `status` / `cancel`).
 - `scripts/delivery-policy` — deterministic outcome evaluator (`evaluate`).
 
 ## 1. Snapshot Pinning & Review Execution
 
-1. Stage the settled candidate tree (including `egm-settle` changes) without touching unrelated work. Capture full OIDs: `BASE` (`git rev-parse --verify 'HEAD^{commit}'`) and `TARGET_TREE` (`git write-tree`).
+1. Stage the settled candidate tree (including `prod-settle` changes) without touching unrelated work. Capture full OIDs: `BASE` (`git rev-parse --verify 'HEAD^{commit}'`) and `TARGET_TREE` (`git write-tree`).
 2. Run `scripts/ext-review run --session <id> --cwd <repo-root> --req <req.md> --review-base <BASE> --review-tree <TARGET_TREE> --require-verdict --min-isolation os_readonly_sandbox`.
 3. Never fabricate `Verdict: LGTM` or substitute author self-review when external review fails or is unavailable (`REVIEWER_GAP` → stop and escalate).
 
@@ -24,7 +24,7 @@ Read `AGENTS.md`, `docs/workflow.md`, and the preserved L2 Contract + `Non-Goals
 Maintain ONE non-committed record file (`delivery-record.json`) in the review state directory recording each round's `(round, base, tree, receipt_ref, fix_attempts_used, gross_fix_churn_loc, triage_items[], final_gate_results)`.
 
 When a receipt returns `Verdict: Changes Requested`, record EVERY finding with its immutable `finding_id` and `original_severity` (`P0`/`P1`/`P2`/`Question`):
-- **`PROVEN_BUG`**: violates a contract, security red line, or data invariant with a failing repro test, exact reachable call-trace, or synthetic counterexample → fix minimally (`repro-first-bugfix`, preferring delete/narrow over adding guards).
+- **`PROVEN_BUG`**: violates a contract, security red line, or data invariant with a failing repro test, exact reachable call-trace, or synthetic counterexample → fix minimally (`prod-repro`, preferring delete/narrow over adding guards).
 - **`DISPROVEN_OR_OUT_OF_SCOPE`**: backed by verifiable evidence on the candidate snapshot (blocking guard `file:line`, or L2 `Non-Goals` clause that does NOT violate existing contracts or `AGENTS.md` red lines) → do NOT edit code; record counter-evidence.
 - **`UNVERIFIED_RISK_OR_TRADEOFF`**: neither reproducible nor disprovable due to missing environment, OR a genuine contract/architecture tradeoff → do NOT auto-waive or edit silently; escalate to human.
 - **`NIT_OR_STYLE`**: subjective preference / non-contract style → defer/ignore without expanding scope.

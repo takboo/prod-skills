@@ -1,20 +1,20 @@
 ---
-name: egm-settle
+name: prod-settle
 description: >-
   Settle completed L2 plan contracts into L1 EGM docs, delete the L2 plan and
-  index entry into the candidate tree before final delivery-gate review, audit
+  index entry into the candidate tree before final prod-gate review, audit
   L3 RFCs, graduate recurring bugs into executable invariants, and run enabled
   repo doc/invariant gates.
 ---
 
 # EGM Settle (Pre-Approval Settlement & Code-as-Memory)
 
-Run this skill **after** implementation and `blast-radius-audit`, and **before** final `delivery-gate` review and `verify-by-matrix` — so all doc settlements, L2 deletions, and new invariant rules land inside the exact reviewed `TARGET_TREE` (preserving `HEAD^{tree} == approved_tree`).
+Run this skill **after** implementation and `prod-audit`, and **before** final `prod-gate` review and `prod-verify` — so all doc settlements, L2 deletions, and new invariant rules land inside the exact reviewed `TARGET_TREE` (preserving `HEAD^{tree} == approved_tree`).
 
 ## Steps
 
 1. **Preserve L2 review evidence first**:
-   - Before deleting `docs/plans/<slug>.md`, capture its verbatim text and SHA-256 (or its Git object ref in `BASE`) for the `delivery-gate` review brief so the external reviewer can check implementation against the agreed Contract and `Non-Goals`.
+   - Before deleting `docs/plans/<slug>.md`, capture its verbatim text and SHA-256 (or its Git object ref in `BASE`) for the `prod-gate` review brief so the external reviewer can check implementation against the agreed Contract and `Non-Goals`.
 2. **Settle L2 → L1 and delete L2**:
    - Move durable contracts, runtime parameters, and new verification matrix rows into affected `src/*/README.md`, `docs/workflow.md`, and `docs/runbooks/`.
    - Remove `docs/plans/<slug>.md` and its active entry in `docs/README.md` in the same candidate tree.
@@ -28,6 +28,6 @@ Run this skill **after** implementation and `blast-radius-audit`, and **before**
 
 ## Prohibitions
 
-- **NEVER** run `egm-settle` *after* `delivery-gate` approves a tree without re-running delta review and verification on the updated tree.
+- **NEVER** run `prod-settle` *after* `prod-gate` approves a tree without re-running delta review and verification on the updated tree.
 
 Language: Reply in the user's language; match the target repository's existing documentation language.

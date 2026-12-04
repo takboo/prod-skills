@@ -1,5 +1,5 @@
 ---
-name: repo-bootstrap
+name: prod-bootstrap
 description: >-
   Non-destructively initialize a repository with AGENTS.md, EGM documentation
   tiers (L1/L2/Backlog/L3), a change-surface verification matrix, and optional

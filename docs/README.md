@@ -7,8 +7,8 @@
 | Repository overview & rules | [README.md](../README.md) · [README.zh-CN.md](../README.zh-CN.md) · [AGENTS.md](../AGENTS.md) |
 | Engineering workflow & verification matrix | [docs/workflow.md](workflow.md) |
 | Harness adapter guides | [Claude Code](adapters/claude-code.md) · [Codex CLI](adapters/codex.md) · [T3 Code](adapters/t3-code.md) |
-| Core 7 skills | [repo-bootstrap](../skills/repo-bootstrap/SKILL.md) · [grill-to-plan](../skills/grill-to-plan/SKILL.md) · [repro-first-bugfix](../skills/repro-first-bugfix/SKILL.md) · [blast-radius-audit](../skills/blast-radius-audit/SKILL.md) · [egm-settle](../skills/egm-settle/SKILL.md) · [verify-by-matrix](../skills/verify-by-matrix/SKILL.md) · [delivery-gate](../skills/delivery-gate/SKILL.md) |
-| Optional harness skill | [antigravity-swarm](../skills/antigravity-swarm/SKILL.md) |
+| Core 7 skills | [prod-bootstrap](../skills/prod-bootstrap/SKILL.md) · [prod-grill](../skills/prod-grill/SKILL.md) · [prod-repro](../skills/prod-repro/SKILL.md) · [prod-audit](../skills/prod-audit/SKILL.md) · [prod-settle](../skills/prod-settle/SKILL.md) · [prod-verify](../skills/prod-verify/SKILL.md) · [prod-gate](../skills/prod-gate/SKILL.md) |
+| Optional harness skill | [prod-swarm](../skills/prod-swarm/SKILL.md) |
 
 ## L2 Active Plans (On-Demand, Deleted on Settlement)
 
