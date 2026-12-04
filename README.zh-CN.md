@@ -6,7 +6,7 @@
 
 绝大多数 AI 编程工作流为“从 0 到 1 的 Demo”优化；`prod-skills` 专为 **上线后的长期演进与维护** 而设计——让文档与磁盘代码保持一致、阻止 Agent 静默破坏生产数据或拿 Mock 冒充真机通过，并从机制上终结「为讨好评审不断打补丁 → 不断制造新 Bug」的返工死循环。
 
-无守护进程、无重型编排框架、无数据库依赖。仅由 **7 个自包含 Markdown Skill**、**单文件 Python 3 标准库只读评审工具** 与 **可参数化可执行门禁模板** 组成，可无损接入任意技术栈仓库。
+无守护进程、无重型编排框架、无数据库依赖。仅由 **8 个核心自包含 Markdown Skill**（另附 1 个可选宿主适配 `prod-swarm`）、**Python 3 标准库脚本** 与 **可参数化可执行门禁模板** 组成，可无损接入任意技术栈仓库。
 
 ---
 
@@ -19,6 +19,7 @@
 npx skills add takboo/prod-skills
 
 # 或按需单装任意自包含技能
+npx skills add takboo/prod-skills --skill prod-ship
 npx skills add takboo/prod-skills --skill prod-gate
 npx skills add takboo/prod-skills --skill prod-bootstrap
 npx skills add takboo/prod-skills --skill prod-grill
@@ -41,24 +42,28 @@ npx skills add takboo/prod-skills --skill prod-grill
 ## 交付主干（想法 → 同树验真提交）
 
 ```text
-[项目初始化]        [访谈与探针]         [TDD 实现]          [审批前沉降]
-prod-bootstrap ──▶ prod-grill      ──▶ prod-repro     ──▶ prod-audit
-                       │               (纵向切片)             │
-                (存在未知外部假设?)                           ▼
-                Gate A: handoff.json                   prod-settle (L2→L1 + 删 L2)
-                Gate B: docs/plans/                    ※ 先保全 L2 原文/SHA 供外审
-                                                              │
-                                                              ▼ (精确同一候选树)
-                                                 prod-verify ◀──▶ prod-gate
-                                                                      │
-                                                                      ▼
-                                                        git commit (双检 HEAD^ 与 HEAD^{tree})
+[项目初始化/升级]    [访谈与探针]             [自动驾驶交付：prod-ship]
+prod-bootstrap ──▶ prod-grill           ──▶ prod-repro（委托实现 / 纵向 TDD）
+(新仓建档或已有仓       │                       │
+ 增量升级 AGENTS.md) (存在未知外部假设?)         ▼
+                    Gate A: handoff.json    prod-audit（只读 5 维影响面审计）
+                    Gate B: docs/plans/         │
+                    (风险门控 1 轮红队           ▼
+                     计划评审)              prod-settle（L2→L1 + 删 L2）
+                                            ※ 先保全 L2 原文/SHA 供外审
+                                                │
+                                                ▼（精确同一候选树）
+                                            prod-verify ◀──▶ prod-gate
+                                                                 │
+                                                                 ▼
+                                                   git commit（双检 HEAD^ 与 HEAD^{tree}）
 ```
 
 **三级启动门槛（小改动零仪式）**：
-- **Level 0（单点 Bug / 文档纠偏）**：`prod-repro` → `prod-verify`，不写 L2。
+- **自然语言默认自动驾驶路由**：对非平凡的新功能、重构或 Bug 修复，无需手动输入斜杠命令即默认路由至 `prod-ship`——主会话保持在架构/协调高度，将实现与独立只读评审分离（开发与评审零直连），自动串联 `prod-audit` → `prod-settle` → `prod-verify` → `prod-gate`，未经明确授权前停在提交/推送边界之前。
+- **Level 0（单点 Bug / 文档纠偏）**：`prod-repro` → `prod-verify`，不写 L2。若请求仅授权诊断/定位，严格在诊断边界交付证据与结论并停止，不修改生产代码。
 - **Level 1（单模块清晰微调，≤ 150 行）**：对话对齐契约与 `Non-Goals` → TDD → `prod-verify` → 按需 `prod-gate`，不写 L2。
-- **Level 2（跨模块 / Schema 迁移 / 外部边界）**：走完整主干 `prod-grill`（Gate A/B）→ `prod-settle` → `prod-verify` + `prod-gate`。
+- **Level 2（跨模块 / Schema 迁移 / 外部边界）**：走完整主干 `prod-grill`（Gate A/B + 基于风险与证据条件触发的 1 轮红队计划评审；实施期间保持 L2 完整直至 `prod-settle`）→ `prod-ship`（`prod-audit` → `prod-settle` → `prod-verify` + `prod-gate`）。
 
 ---
 
@@ -66,13 +71,14 @@ prod-bootstrap ──▶ prod-grill      ──▶ prod-repro     ──▶ prod
 
 | Skill | 职责 | 自包含脚本 / 资产 |
 | :--- | :--- | :--- |
-| **`prod-bootstrap`** | 增量无损初始化 `AGENTS.md`、EGM 四层文档、改动面矩阵与可选门禁模板 | `assets/docs/*`、`assets/gates/*`、`assets/runtime/mise.toml.tmpl` |
-| **`prod-grill`** | 先读 L1 再访谈（`grill-me`）→ Gate A 探针解锁（`handoff.json`）→ Gate B 生成带硬 `Non-Goals` 的 5 段式 L2 计划 | `assets/plan-L2.md.tmpl` |
-| **`prod-repro`** | 改代码前先出失败证据，最小根因修复，假设证伪先回滚再换方案 | — |
+| **`prod-bootstrap`** | 面向新仓库无损初始化与已有仓库 `AGENTS.md` 增量幂等升级（原样保留已有项目红线），并配置 EGM 四层文档、改动面矩阵与可选门禁模板 | `assets/docs/*`、`assets/gates/*`、`assets/runtime/mise.toml.tmpl` |
+| **`prod-grill`** | 先读 L1 再访谈（`grill-me`）→ Gate A 探针解锁（`handoff.json`）→ Gate B 生成带硬 `Non-Goals` 的 5 段式 L2 计划（实施期保持完整至 `prod-settle`）+ 基于风险与证据条件触发的 1 轮红队计划评审 | `assets/plan-L2.md.tmpl` |
+| **`prod-repro`** | 改代码前先出失败证据，基于风险与证据条件触发第三方第二意见诊断（聚焦区分候选根因的判别实验），严格遵守仅诊断停止边界，最小根因修复并在假设证伪时先回滚 | — |
 | **`prod-audit`** | 只读 5 维影响面审计：跨模块调用方、无损持久化、安全隔离守卫、回滚与跨仓边界、EGM 防漂移 | — |
 | **`prod-settle`** | 在最终外审**之前**将 L2 沉降进 L1、删 L2 与索引、巡检 L3 RFC 并按需沉淀 `Code-as-Memory` 规则 | — |
 | **`prod-verify`** | 对精确候选树运行 `docs/workflow.md` 受影响矩阵行的并集，如实汇报退出码与证据等级 | — |
-| **`prod-gate`** | 不可变 `BASE`+`TARGET_TREE` 只读外审、四态 Repro-Before-Patch 裁决、2 次修复熔断与三终态确定性推导 | `scripts/ext-review`、`scripts/delivery-policy` |
+| **`prod-gate`** | 基于不可变 `BASE`+`TARGET_TREE` 的独立只读评审：默认 `ext-review`（`os_readonly_sandbox`）或透明编排器委托评审（`review_channel: "orchestrator_delegate"`、`isolation_level: "orchestrator_delegate_readonly"`，配已验回执与 `inspection_evidence`），四态 Repro-Before-Patch 裁决、2 次修复熔断与三终态确定性推导 | `scripts/ext-review`、`scripts/delivery-policy` |
+| **`prod-ship`** | 自然语言默认自动驾驶交付协调器：主会话保持架构/协调高度，实现与独立只读评审分离（零开发↔评审直连），自动串联 `prod-audit` → `prod-settle` → `prod-verify` → `prod-gate` 并停在提交前 | — |
 | **`prod-swarm`** *(可选)* | 面向 Antigravity `/swarm` 的极薄协调器适配层（保持开发与外部评审零直连） | — |
 
 ---
@@ -81,8 +87,8 @@ prod-bootstrap ──▶ prod-grill      ──▶ prod-repro     ──▶ prod
 
 | 组件 | 运行时依赖 | 说明 |
 | :--- | :--- | :--- |
-| **核心 7 个 `SKILL.md` 协议** | 无（纯 Markdown） | 原生适配 Claude Code、Codex CLI、Cursor、Antigravity / T3。协议层用精炼英文编写，自动按用户语言回复并适配目标仓文档语言。 |
-| **`ext-review` 与 `delivery-policy`** | **仅 Python 3 标准库** | 零 Node.js 与第三方包依赖。Phase 1 交付经实证的 `codex` 后端（`os_readonly_sandbox`，`--min-isolation` Fail-Closed）。 |
+| **核心 8 个 `SKILL.md` 协议** *（另附可选 `prod-swarm`）* | 无（纯 Markdown） | 原生适配 Claude Code、Codex CLI、Cursor、Antigravity / T3。协议层用精炼英文编写，自动按用户语言回复并适配目标仓文档语言。 |
+| **`ext-review` 与 `delivery-policy`** | **仅 Python 3 标准库** | 零 Node.js 与第三方包依赖。`ext-review` 提供经实证的 `codex` 后端（`os_readonly_sandbox`，`--min-isolation` Fail-Closed）；`delivery-policy` 同时支持 CLI 沙盒回执与透明编排器委托评审回执（`review_channel: "orchestrator_delegate"`、`isolation_level: "orchestrator_delegate_readonly"` 与已验 `inspection_evidence`）。 |
 | **`check-docs.mjs`** *(可选参考文档门禁)* | **Node.js（零 npm 依赖）** | 通过 `egm-docs.config.json` 参数化。非 Node 仓库可用系统 Node 运行，或在 `docs/workflow.md` 登记原生文档检查命令。 |
 | **`check-invariants.mjs` / `design-lint.mjs`** *(可选)* | Node.js + 项目 devDeps（`@babel/parser` / `postcss`） | JS/TS/JSX AST 扫描引擎，配可插拔 `invariants.rules.mjs` 与成对正/负向夹具单测。 |
 

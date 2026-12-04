@@ -13,3 +13,10 @@
    - Lockfile dependencies are frozen; do not add runtime third-party packages without explicit user approval.
    - Prefer reusing existing guards and narrowing broken branches over layering new sub-state machines or caches; review and justify diffs exceeding `150` non-test gross lines without compressing readability.
    - Run the applicable verification matrix commands in [docs/workflow.md](docs/workflow.md) before every commit. Never push, tag, or deploy without explicit user approval.
+
+<!-- prod-skills:default-workflow:start -->
+## Default Autopilot Delivery Routing (`prod-ship`)
+
+- When a natural-language request asks to implement a non-trivial feature, refactor, or bugfix (no slash command required), default to `prod-ship` (when installed): keep the main session at architectural/coordinator altitude, delegate implementation and independent read-only review separately (zero dev-to-reviewer direct loops), automatically chain `prod-audit` → `prod-settle` → `prod-verify` → `prod-gate`, and stop before commit/push unless explicitly authorized. If any referenced delivery skill is not installed in the current host, follow the same separation, `docs/workflow.md` verification-matrix, and stop-before-commit discipline directly using available tools and report any missing skill or isolation gap honestly.
+- Keep small Level 0 bugs or doc fixes lightweight (`prod-repro` → `prod-verify` when installed, or a repro-first fix verified against `docs/workflow.md` without L2 ceremony); when a request authorizes diagnosis/localization only, report conclusions and stop strictly at the diagnosis boundary without modifying production code.
+<!-- prod-skills:default-workflow:end -->

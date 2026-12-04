@@ -37,6 +37,8 @@ To watch the external reviewer's live reasoning, `git diff` commands, and findin
    This enforces the exact Priority 1 → 2 → 3 → `else` MECE rules, `max_fix_rounds = 2`, original-severity P0/P1 protections, and emits a transparency advisory noting that `orchestrator_delegate_readonly` is below `os_readonly_sandbox` (the default `--min-isolation os_readonly_sandbox` fails closed on delegate receipts). Always report the actual channel and isolation level honestly.
 6. For follow-up rounds, open a new `delegate_task` with the prior findings, new tree OID, and delta diff (preserving `fix_attempts_used`).
 
+> **Operational note (cross-turn rework):** After a `delegate_task` review finishes and wakes the coordinator in a new turn, spawn a **fresh** implementation subagent/delegate with the triaged findings and exact scope rather than sending a follow-up message to a completed prior-turn native subagent.
+
 ## Mode 2: Bundled `skills/prod-gate/scripts/ext-review` CLI — Strict OS Read-Only Sandbox
 
 Use `ext-review` directly when you need hardened subprocess isolation (`-s read-only --strict-config --ignore-user-config --ignore-rules`, zero MCP/hooks/plugins, immutable `output_sha256` receipts) or when running identically across Claude Code, Codex CLI, Cursor, and CI.

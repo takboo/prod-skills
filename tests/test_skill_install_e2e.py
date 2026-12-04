@@ -117,6 +117,75 @@ class SkillInstallAndHygieneE2ETests(unittest.TestCase):
             self.assertEqual(res_docs.returncode, 0, res_docs.stderr)
             self.assertIn("PASS:", res_docs.stdout)
 
+    def test_prod_bootstrap_additive_idempotent_agents_md_upgrade(self) -> None:
+        start_sentinel = "<!-- prod-skills:default-workflow:start -->"
+        end_sentinel = "<!-- prod-skills:default-workflow:end -->"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rb_dst = root / ".agents" / "skills" / "prod-bootstrap"
+            shutil.copytree(SKILLS_DIR / "prod-bootstrap", rb_dst)
+
+            tmpl_text = (rb_dst / "assets" / "docs" / "AGENTS.md.tmpl").read_text(encoding="utf-8")
+            self.assertEqual(tmpl_text.count(start_sentinel), 1)
+            self.assertEqual(tmpl_text.count(end_sentinel), 1)
+            start_idx = tmpl_text.index(start_sentinel)
+            end_raw_idx = tmpl_text.index(end_sentinel)
+            self.assertLess(start_idx, end_raw_idx)
+            canonical_block = tmpl_text[start_idx : end_raw_idx + len(end_sentinel)]
+            self.assertIn("## Default Autopilot Delivery Routing (`prod-ship`)", canonical_block)
+            self.assertIn("natural-language request", canonical_block)
+            self.assertIn("default to `prod-ship` (when installed)", canonical_block)
+            self.assertIn("diagnosis/localization only", canonical_block)
+
+            downstream = root / "existing-repo"
+            (downstream / "src" / "billing").mkdir(parents=True)
+            (downstream / "docs").mkdir(parents=True)
+            (downstream / "scripts").mkdir(parents=True)
+            (downstream / "README.md").write_text("# Billing Service\n", encoding="utf-8")
+            (downstream / "src" / "billing" / "README.md").write_text("# Billing Module\n", encoding="utf-8")
+            shutil.copyfile(rb_dst / "assets" / "docs" / "docs-workflow.md.tmpl", downstream / "docs" / "workflow.md")
+            shutil.copyfile(rb_dst / "assets" / "docs" / "docs-backlog.md.tmpl", downstream / "docs" / "backlog.md")
+            (downstream / "docs" / "README.md").write_text(
+                "# Index\n\n- [README](../README.md)\n- [Workflow](workflow.md)\n- [Backlog](backlog.md)\n",
+                encoding="utf-8",
+            )
+            shutil.copyfile(rb_dst / "assets" / "gates" / "egm-docs.config.json.tmpl", downstream / "egm-docs.config.json")
+            shutil.copyfile(rb_dst / "assets" / "gates" / "check-docs.mjs", downstream / "scripts" / "check-docs.mjs")
+
+            custom_red_lines = (
+                "# Agent Working Rules (billing-service)\n\n"
+                "1. **Ledger Immutability**: NEVER truncate or rewrite `ledger_entries`.\n"
+                "2. **Deploy Freeze**: Never deploy on Fridays without SRE sign-off.\n"
+            )
+            agents_path = downstream / "AGENTS.md"
+            agents_path.write_text(custom_red_lines, encoding="utf-8")
+
+            def apply_additive_upgrade(path: Path) -> None:
+                current = path.read_text(encoding="utf-8")
+                if start_sentinel in current and end_sentinel in current:
+                    return
+                path.write_text(current.rstrip("\n") + "\n\n" + canonical_block + "\n", encoding="utf-8")
+
+            apply_additive_upgrade(agents_path)
+            upgraded_bytes = agents_path.read_bytes()
+            upgraded = upgraded_bytes.decode("utf-8")
+            self.assertTrue(upgraded.startswith(custom_red_lines))
+            self.assertEqual(upgraded.count(start_sentinel), 1)
+            self.assertEqual(upgraded.count(end_sentinel), 1)
+            self.assertIn(canonical_block, upgraded)
+
+            apply_additive_upgrade(agents_path)
+            self.assertEqual(agents_path.read_bytes(), upgraded_bytes)
+
+            res_docs = subprocess.run(
+                ["node", str(downstream / "scripts" / "check-docs.mjs"), str(downstream)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(res_docs.returncode, 0, res_docs.stderr)
+            self.assertIn("PASS:", res_docs.stdout)
+
     def test_non_node_non_mise_repo_runs_registered_native_doc_check_and_ext_review(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             py_repo = Path(td) / "py-service"

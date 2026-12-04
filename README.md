@@ -6,7 +6,7 @@
 
 Most AI coding workflows optimize for zero-to-one demos. `prod-skills` optimizes for **Day 2 through Year 3** — keeping docs truthful to disk, preventing agents from silently wiping production data or faking green checks, and breaking the sycophantic review loop where fixing one reviewer nit spawns three new bugs.
 
-No daemon. No orchestration framework. No database. Just **7 self-contained Markdown skills**, **a single-file Python 3 stdlib read-only review runner**, and **parameterized gate templates** that drop cleanly into any repository.
+No daemon. No orchestration framework. No database. Just **8 core self-contained Markdown skills** (plus 1 optional harness adapter `prod-swarm`), **Python 3 stdlib scripts**, and **parameterized gate templates** that drop cleanly into any repository.
 
 ---
 
@@ -19,6 +19,7 @@ Install all skills or pick a single self-contained skill via the open [Agent Ski
 npx skills add takboo/prod-skills
 
 # Or install a single self-contained skill (scripts & templates travel with it)
+npx skills add takboo/prod-skills --skill prod-ship
 npx skills add takboo/prod-skills --skill prod-gate
 npx skills add takboo/prod-skills --skill prod-bootstrap
 npx skills add takboo/prod-skills --skill prod-grill
@@ -41,24 +42,28 @@ You can also symlink or copy `skills/*` into `~/.agents/skills/`, `~/.claude/ski
 ## The Spine (Idea → Ship, Same-Tree Verified)
 
 ```text
-[Bootstrap]        [Align & Probe]     [Implement]        [Pre-Approval Settlement]
-prod-bootstrap ──▶ prod-grill      ──▶ prod-repro     ──▶ prod-audit
-                       │               (TDD slices)           │
-              (unknown external                               ▼
-                assumptions?)                          prod-settle (L2→L1 + delete L2)
-              Gate A: handoff.json                     ※ preserve L2 text/SHA for review
-              Gate B: docs/plans/                             │
-                                                              ▼ (same candidate tree)
-                                                 prod-verify ◀──▶ prod-gate
-                                                                      │
-                                                                      ▼
-                                                        git commit (HEAD^ & HEAD^{tree})
+[Bootstrap]        [Align & Probe]        [Autopilot Delivery: prod-ship]
+prod-bootstrap ──▶ prod-grill         ──▶ prod-repro (delegated dev / TDD)
+(new or existing       │                      │
+ repo AGENTS.md)  (unverified external        ▼
+                   assumptions?)          prod-audit (read-only 5-axis risk)
+                  Gate A: handoff.json        │
+                  Gate B: docs/plans/         ▼
+                  (risk-gated 1-round     prod-settle (L2→L1 + delete L2)
+                   red-team review)       ※ preserve L2 text/SHA for review
+                                              │
+                                              ▼ (same candidate tree)
+                                          prod-verify ◀──▶ prod-gate
+                                                               │
+                                                               ▼
+                                                 git commit (HEAD^ & HEAD^{tree})
 ```
 
 **Proportionality (no ceremony for small work)**:
-- **Level 0 (single bug / doc fix)**: `prod-repro` → `prod-verify`. No L2 plan.
+- **Natural-language autopilot default**: Non-trivial feature, refactor, or bugfix requests default to `prod-ship` (no slash command required): the main session stays at architectural/coordinator altitude, separates delegated implementation from independent read-only review, chains `prod-audit` → `prod-settle` → `prod-verify` → `prod-gate`, and stops before commit/push unless explicitly authorized.
+- **Level 0 (single bug / doc fix)**: `prod-repro` → `prod-verify`. No L2 plan. Requests authorizing diagnosis/localization only stop strictly at the diagnosis boundary without modifying production code.
 - **Level 1 (small single-module tweak, ≤ 150 lines)**: align contract + Non-Goals in chat → TDD → `prod-verify` → optional `prod-gate`. No L2 plan.
-- **Level 2 (cross-module / schema / external boundary)**: full spine with `prod-grill` (Gate A/B) → `prod-settle` → `prod-verify` + `prod-gate`.
+- **Level 2 (cross-module / schema / external boundary)**: full spine with `prod-grill` (Gate A/B + risk/evidence-gated 1-round red-team plan review; keep active L2 intact until settlement) → `prod-ship` (`prod-audit` → `prod-settle` → `prod-verify` + `prod-gate`).
 
 ---
 
@@ -66,13 +71,14 @@ prod-bootstrap ──▶ prod-grill      ──▶ prod-repro     ──▶ prod
 
 | Skill | Role | Self-Contained Assets / Scripts |
 | :--- | :--- | :--- |
-| **`prod-bootstrap`** | One-time non-destructive setup of `AGENTS.md`, EGM doc hierarchy, verification matrix, and optional gate scripts | `assets/docs/*`, `assets/gates/*`, `assets/runtime/mise.toml.tmpl` |
-| **`prod-grill`** | Codebase-grounded interview (`grill-me`) → Gate A probe check (`handoff.json`) → Gate B 5-section ephemeral L2 plan with binding `Non-Goals` | `assets/plan-L2.md.tmpl` |
-| **`prod-repro`** | Failing repro before editing, minimal root-cause diff, revert falsified guesses before trying another hypothesis | — |
+| **`prod-bootstrap`** | Non-destructive setup for brand-new repos and additive, idempotent `AGENTS.md` upgrade for existing repos (preserving custom project red lines), plus EGM doc hierarchy, verification matrix, and optional gate scripts | `assets/docs/*`, `assets/gates/*`, `assets/runtime/mise.toml.tmpl` |
+| **`prod-grill`** | Codebase-grounded interview (`grill-me`) → Gate A probe (`handoff.json`) → Gate B 5-section ephemeral L2 plan with binding `Non-Goals` (kept intact until `prod-settle`) + risk- and evidence-gated 1-round red-team plan review | `assets/plan-L2.md.tmpl` |
+| **`prod-repro`** | Failing repro before editing, risk- and evidence-gated second-opinion diagnosis (discriminating experiments), strict diagnosis-only stop boundary, minimal root-cause diff, and revert on falsification | — |
 | **`prod-audit`** | Read-only 5-axis risk audit: callers, lossless persistence, security/isolation guards, rollback & cross-repo boundary, EGM anti-drift | — |
 | **`prod-settle`** | Settle L2 contracts into L1 docs, delete L2 plan & index entry, audit L3 RFCs, and graduate recurring bugs into executable invariants **before** final review | — |
 | **`prod-verify`** | Run the union of affected `docs/workflow.md` matrix rows against the exact candidate tree and report honest evidence levels | — |
-| **`prod-gate`** | Immutable `BASE`+`TARGET_TREE` external read-only review, 4-state Repro-Before-Patch triage, 2-fix circuit breaker, and deterministic 3-outcome derivation | `scripts/ext-review`, `scripts/delivery-policy` |
+| **`prod-gate`** | Immutable `BASE`+`TARGET_TREE` read-only review via `ext-review` (`os_readonly_sandbox`, default) or transparent orchestrator delegate (`review_channel: "orchestrator_delegate"`, `isolation_level: "orchestrator_delegate_readonly"` with verified receipt + `inspection_evidence`), 4-state Repro-Before-Patch triage, 2-fix circuit breaker, and deterministic 3-outcome derivation | `scripts/ext-review`, `scripts/delivery-policy` |
+| **`prod-ship`** | Natural-language default autopilot delivery coordinator: keeps the main session at architectural altitude, delegates implementation and independent read-only review separately (zero dev↔reviewer direct loops), and chains `prod-audit` → `prod-settle` → `prod-verify` → `prod-gate` before commit | — |
 | **`prod-swarm`** *(optional)* | Thin coordinator adapter mapping `prod-gate` onto Antigravity `/swarm` with zero dev↔reviewer direct loops | — |
 
 ---
@@ -81,8 +87,8 @@ prod-bootstrap ──▶ prod-grill      ──▶ prod-repro     ──▶ prod
 
 | Component | Runtime Requirement | Notes |
 | :--- | :--- | :--- |
-| **Core 7 `SKILL.md` protocols** | None (plain Markdown) | Native to Claude Code, Codex CLI, Cursor, Antigravity / T3. Protocols are written in concise English; agents reply in the user's language and match target repo doc language. |
-| **`ext-review` & `delivery-policy`** | **Python 3 stdlib only** | Zero Node.js or pip dependencies. Phase 1 ships the verified `codex` backend (`os_readonly_sandbox`, fail-closed `--min-isolation`). |
+| **Core 8 `SKILL.md` protocols** *(+ optional `prod-swarm`)* | None (plain Markdown) | Native to Claude Code, Codex CLI, Cursor, Antigravity / T3. Protocols are written in concise English; agents reply in the user's language and match target repo doc language. |
+| **`ext-review` & `delivery-policy`** | **Python 3 stdlib only** | Zero Node.js or pip dependencies. `ext-review` ships the verified `codex` backend (`os_readonly_sandbox`, fail-closed `--min-isolation`); `delivery-policy` evaluates both CLI sandbox receipts and transparent orchestrator delegated review receipts (`review_channel: "orchestrator_delegate"`, `isolation_level: "orchestrator_delegate_readonly"` with verified `inspection_evidence`). |
 | **`check-docs.mjs`** *(optional reference gate)* | **Node.js (zero npm deps)** | Parameterized via `egm-docs.config.json`. Non-Node repos may run it via Node or declare their own native doc check in `docs/workflow.md`. |
 | **`check-invariants.mjs` / `design-lint.mjs`** *(optional)* | Node.js + repo devDeps (`@babel/parser` / `postcss`) | JS/TS/JSX AST scanner with pluggable `invariants.rules.mjs` and paired positive/negative fixtures. |
 

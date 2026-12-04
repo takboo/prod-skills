@@ -2,8 +2,10 @@
 name: prod-grill
 description: >-
   Run a codebase-grounded requirements interview (grill-me), gate unverified
-  external assumptions behind a feasibility probe handoff.json (Gate A), and
-  produce a 5-section ephemeral EGM L2 plan with binding Non-Goals (Gate B).
+  external assumptions behind a feasibility probe handoff.json (Gate A),
+  produce a 5-section ephemeral EGM L2 plan with binding Non-Goals (Gate B),
+  and run a conditional 1-round red-team plan review for high-cost unresolved
+  assumptions.
 ---
 
 # Grill to Plan
@@ -47,6 +49,15 @@ On `no_go`, partial coverage, claim drift, missing evidence, or expiry: remain b
    5. Verification Matrix Mapping & Pre-Review Commands (including any newly added surface commands and target evidence level)
 2. Fold every `hard_constraints_discovered` item (if Gate A ran) into Sections 1 and 2.
 3. Register the active plan in `docs/README.md`. Never fabricate target dates.
-4. Product coding unlocks only after Gate B is complete.
+4. **Keep the active L2 plan (`docs/plans/<kebab-slug>.md`) intact during implementation** until post-audit settlement (`prod-settle`).
+
+## Step 3b — Conditional Red-Team Plan Review (Risk- and Evidence-Gated, Max 1 Round)
+
+1. **Decide escalation on risk and evidence** — heuristics like "3+ modules" are **advisory hints rather than rigid thresholds**. Trigger a red-team plan review only when **high-cost unresolved assumptions** remain (e.g., irreversible schema or data migrations, security or isolation boundary shifts, costly rollback paths, or unvalidated cross-boundary interactions).
+2. **Hard cap: 1 round** of independent read-only review against the authored L2 plan (`docs/plans/<kebab-slug>.md`) and affected L1 authority/interfaces:
+   - Fold proven constraints, missing rollback invariants, or edge-case gaps into the L2 plan.
+   - If an unverified external assumption surfaces, pause and return to Step 2 / Step 2b (Gate A probe) before coding.
+   - Reject out-of-scope expansion using the plan's binding `Non-Goals`.
+3. Product coding unlocks only after Gate B (and conditional Step 3b, when triggered) is complete.
 
 Language: Reply in the user's language; match the target repository's existing documentation language.
