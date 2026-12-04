@@ -32,7 +32,7 @@ You can also symlink or copy `skills/*` into `~/.agents/skills/`, `~/.claude/ski
 
 1. **Policy vs. Mechanism**: Skills define *how* to plan, audit, verify, and review. Your repository's `AGENTS.md` and `docs/workflow.md` define *what* red lines and commands apply. Repo-local rules always win.
 2. **Proof over Prose**: Every verification report states exact commands, real exit codes, candidate Git tree OIDs, and an honest evidence level (`Local Behavioral` / `Browser E2E` / `Real Integration` / `Human Acceptance`). Typechecks and mocks never count as real integration proof.
-3. **EGM (Engineering Goldfish Memory)**: Authoritative docs (L1) describe *only* what is verified on disk today — zero historical narratives, zero unverified point-in-time counts. Active plans (L2) are deleted in the same commit once settled into L1. Exploratory RFCs (L3) carry an explicit retirement rule.
+3. **EGM (Elephant-Goldfish Model) Tiered Docs**: Inspired by [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model), authoritative docs (L1) are written for a zero-history "Goldfish" reader — describing *only* what is verified on disk today (zero historical narratives, zero unverified point-in-time counts). Active plans (L2) are deleted in the same commit once settled into L1. Exploratory RFCs (L3) carry an explicit retirement rule.
 4. **Code is Memory**: When a bug class or review finding repeats, graduate it from prose warnings into an executable invariant check with paired positive/negative fixtures.
 5. **Anti-Loop External Review**: Every `[P0]`/`[P1]` finding is triaged *Repro-Before-Patch*, bounded to **2 automated fix attempts** (`max_fix_rounds = 2`), and evaluated by a deterministic total function across 3 terminal outcomes (`APPROVED` / `APPROVED_WITH_LOGGED_WAIVERS` / `ESCALATED_TO_HUMAN`) — eliminating both sycophantic patching and silent bug dismissal.
 
@@ -106,9 +106,10 @@ npm test
 
 ## Acknowledgments & Inspiration
 
-`prod-skills` stands on the shoulders of two pioneering open-source agent engineering workflows:
+`prod-skills` stands on the shoulders of three pioneering open-source agent engineering workflows:
 
 - **[`pstack`](https://github.com/cursor/plugins) by Lauren Tan (`@poteto`)** — for pioneering verification-first playbooks, *Prove It Works*, *Subtract Before You Add*, and low-overhead on-demand engineering principles that keep agents honest.
 - **[`mattpocock/skills`](https://github.com/mattpocock/skills) by Matt Pocock** — for popularizing small, editable, composable Markdown skills distributed via `npx skills add`, per-repo setup workflows, and the `/grill-me` → spec alignment discipline that stops misalignment before code is written.
+- **[`google/elephant-goldfish-model`](https://github.com/google/elephant-goldfish-model) (EGM, [egm.dev](https://egm.dev)) by Dave Rensin / Google** — for pioneering the **Elephant-Goldfish Model** (separating persistent-context drafting from fresh, zero-history Goldfish reviewers) and directory-level `README.md` drift governance that keeps docs faithful to current disk reality.
 
-`prod-skills` builds on these ideas with production-maintenance hardening: EGM zero-history doc governance, executable AST/doc invariant gates, immutable Git tree snapshot reviews, and a circuit-broken external review protocol.
+`prod-skills` builds on these ideas with production-maintenance hardening: EGM-inspired tiered doc governance, executable AST/doc invariant gates, immutable Git tree snapshot reviews, and a circuit-broken external review protocol.

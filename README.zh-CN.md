@@ -32,7 +32,7 @@ npx skills add takboo/prod-skills --skill prod-grill
 
 1. **策略与机制分离（Policy vs. Mechanism）**：通用 Skill 只管“怎么访谈、怎么审计、怎么验真、怎么评审”；具体业务红线与测试命令留在目标仓库的 `AGENTS.md` 与 `docs/workflow.md`。项目本地规则永远优先。
 2. **证据优先于口头宣称（Proof over Prose）**：每次验收必须如实汇报命令、真实退出码、候选 Git 树 OID 与证据等级（`本地行为测试` / `浏览器 E2E` / `真实集成` / `人工验收`）。绝不用类型检查或 Mock 冒充真机/容器通过。
-3. **EGM（Engineering Goldfish Memory）分层文档**：L1 现行权威仅描述当前磁盘已验证事实（零历史流水、零未验证快照）；L2 活跃计划沉降进 L1 后在**同一提交删除**；L3 探索性 RFC 必带 `EXPLORATORY / UNVERIFIED` 横幅与退场条件。
+3. **EGM（Elephant-Goldfish Model）分层文档**：受 [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model) 启发，L1 现行权威面向零历史上下文的“金鱼”读者编写——仅描述当前磁盘已验证事实（零历史流水、零未验证快照）；L2 活跃计划沉降进 L1 后在**同一提交删除**；L3 探索性 RFC 必带 `EXPLORATORY / UNVERIFIED` 横幅与退场条件。
 4. **Code is Memory**：高频故障与安全红线不能只靠文字叮嘱，必须沉淀为带正/负向夹具单测的可执行门禁。
 5. **防讨好死循环外审协议**：每条 `[P0]`/`[P1]` 须先经 **Repro-Before-Patch** 裁决、硬上限 **2 次自动修复尝试**（`max_fix_rounds = 2`），终态由确定性全函数推导为三终态（`APPROVED` / `APPROVED_WITH_LOGGED_WAIVERS` / `ESCALATED_TO_HUMAN`），同时堵住“讨好式打补丁”与“静默忽略真 Bug”两个极端。
 
@@ -106,9 +106,10 @@ npm test
 
 ## 致敬与灵感来源
 
-`prod-skills` 深受以下两套优秀开源 Agent 工程工作流的启发，特此致敬：
+`prod-skills` 深受以下三套优秀开源 Agent 工程工作流的启发，特此致敬：
 
 - **Lauren Tan（`@poteto`）的 [`pstack`](https://github.com/cursor/plugins)** —— 开创了验证优先的 Playbook、*Prove It Works*、*Subtract Before You Add* 以及按需加载的轻量工程原则，让 Agent 告别“凭嘴宣称修复”。
 - **Matt Pocock 的 [`mattpocock/skills`](https://github.com/mattpocock/skills)** —— 推广了小颗粒、可编辑、可组合的 Markdown Skills 与 `npx skills add` 标准分发方式，以及编码前通过 `/grill-me` 对齐需求与边界的纪律。
+- **Dave Rensin / Google 的 [`google/elephant-goldfish-model`](https://github.com/google/elephant-goldfish-model)（EGM，[egm.dev](https://egm.dev)）** —— 开创了 **Elephant-Goldfish Model**（区分长上下文起草的“大象”与零历史独立审查的“金鱼”）以及目录级 `README.md` 防漂移治理思路，让文档始终忠实于磁盘现实。
 
-`prod-skills` 在二者之上进一步强化了生产级长期维护能力：EGM 零历史文档治理、可执行 AST/文档不变量门禁、不可变 Git 树快照外审，以及带熔断机制的反讨好评审闭环。
+`prod-skills` 在三者之上进一步强化了生产级长期维护能力：EGM 启发的分层文档治理、可执行 AST/文档不变量门禁、不可变 Git 树快照外审，以及带熔断机制的反讨好评审闭环。

@@ -3,7 +3,7 @@
 > Template note: Adapt language (English or Chinese) to match this repository's primary documentation language, and replace all `<placeholders>` with real project invariants.
 
 1. **Authority & EGM Discipline**:
-   - Nearby directory `README.md` files (following **EGM / Engineering Goldfish Memory**: zero historical assumptions; each doc describes only current verified disk reality) and [docs/README.md](docs/README.md) are the single source of truth for architecture and operations.
+   - Nearby directory `README.md` files (following **EGM / Elephant-Goldfish Model**: zero historical assumptions; each doc describes only current verified disk reality) and [docs/README.md](docs/README.md) are the single source of truth for architecture and operations.
 2. **Production Data Safety**:
    - Production tables (`<list registered production tables>`) hold live user data. Every schema or state evolution MUST be backward-compatible and lossless in place. **NEVER wipe or reset production tables.**
    - Synchronous database transactions MUST NEVER await network or external I/O.

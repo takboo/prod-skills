@@ -1,7 +1,7 @@
 # Agent Working Rules (`prod-skills`)
 
 1. **Authority & EGM Discipline**:
-   - [README.md](README.md), [docs/README.md](docs/README.md), and [docs/workflow.md](docs/workflow.md) are the authoritative L1 docs (following **EGM / Engineering Goldfish Memory**: verified current disk reality only, zero historical assumptions).
+   - [README.md](README.md), [docs/README.md](docs/README.md), and [docs/workflow.md](docs/workflow.md) are the authoritative L1 docs (following **EGM / Elephant-Goldfish Model**: verified current disk reality only, zero historical assumptions).
    - Preserve [README.zh-CN.md](README.zh-CN.md) and existing harness adapter guides under `docs/adapters/` when updating documentation.
 2. **Self-Contained & Harness-Agnostic Skills**:
    - Every skill under `skills/<name>/` must remain self-contained so single-skill `npx skills add takboo/prod-skills --skill <name>` works standalone with all required scripts and templates inside that skill's folder.
