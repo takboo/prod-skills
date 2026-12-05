@@ -73,7 +73,7 @@ prod-bootstrap ──▶ prod-grill           ──▶ prod-repro（委托实�
 | :--- | :--- | :--- |
 | **`prod-bootstrap`** | 面向新仓库无损初始化与已有仓库 `AGENTS.md` 增量幂等升级（原样保留已有项目红线），并配置 EGM 四层文档、改动面矩阵与可选门禁模板 | `assets/docs/*`、`assets/gates/*`、`assets/runtime/mise.toml.tmpl` |
 | **`prod-grill`** | 先读 L1 再访谈（`grill-me`）→ Gate A 探针解锁（`handoff.json`）→ Gate B 生成带硬 `Non-Goals` 的 5 段式 L2 计划（实施期保持完整至 `prod-settle`）+ 基于风险与证据条件触发的 1 轮红队计划评审 | `assets/plan-L2.md.tmpl` |
-| **`prod-repro`** | 改代码前先出失败证据，基于风险与证据条件触发第三方第二意见诊断（聚焦区分候选根因的判别实验），严格遵守仅诊断停止边界，最小根因修复并在假设证伪时先回滚 | — |
+| **`prod-repro`** | 改代码前先出失败复现证据（仅在无法执行运行时允许基于严格静态反例），基于风险与证据条件触发第三方第二意见诊断（聚焦区分候选根因的判别实验），严格遵守仅诊断停止边界，最小根因修复并在假设证伪时先回滚 | — |
 | **`prod-audit`** | 只读 5 维影响面审计：跨模块调用方、无损持久化、安全隔离守卫、回滚与跨仓边界、EGM 防漂移 | — |
 | **`prod-settle`** | 在最终外审**之前**将 L2 沉降进 L1、删 L2 与索引、巡检 L3 RFC 并按需沉淀 `Code-as-Memory` 规则 | — |
 | **`prod-verify`** | 对精确候选树运行 `docs/workflow.md` 受影响矩阵行的并集，如实汇报退出码与证据等级 | — |

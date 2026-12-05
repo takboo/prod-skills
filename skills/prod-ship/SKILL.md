@@ -46,9 +46,7 @@ Once implementation passes its targeted tests, automatically chain the remaining
    - Run independent read-only external review via `prod-gate/scripts/ext-review` (`os_readonly_sandbox`, default) OR transparent orchestrator delegated review (`review_channel: "orchestrator_delegate"`, `isolation_level: "orchestrator_delegate_readonly"` with verified receipt and `inspection_evidence`), then evaluate deterministically with `prod-gate/scripts/delivery-policy evaluate`.
    - Apply Repro-Before-Patch 4-state triage, honor the hard 2-fix circuit breaker (`MAX_FIX_ROUNDS = 2`), and re-run same-tree `prod-verify` after any code or doc change before final approval.
 
-**Post-`APPROVED` follow-up edit rule**: Any edit made after `prod-gate` returns `APPROVED` creates a new `TARGET_TREE` and invalidates the prior automated `APPROVED` stamp (`delivery-policy` deterministically returns `ESCALATED_TO_HUMAN` on the stale receipt because `review_tree != final_tree`). Delegate the follow-up edit to a fresh fix subagent (subject to Section 1 host-adaptive exceptions) and re-run affected verification gates on `<new_tree>`, then either:
-- Re-run delta/full `prod-gate` review + `delivery-policy` on `<new_tree>` for a fresh automated `APPROVED`, **or**
-- Treat it explicitly as a **human-authorized exception outside automated approval**: retain the `ESCALATED_TO_HUMAN` status on the superseded receipt (`<old_tree>`), report `(intended_parent, authorized_tree)` plus the exact `<old_tree>..<authorized_tree>` delta and checks executed on `<authorized_tree>`, obtain explicit human authorization bound to `(intended_parent, authorized_tree)`, and run the corresponding pre/post-commit Git tree checks against `(intended_parent, authorized_tree)` per `prod-gate`.
+**Post-`APPROVED` follow-up edit rule**: Any edit after `APPROVED` invalidates that approval. Follow `prod-gate` on the new tree.
 
 ## 3. Human Stop Points & Commit Authorization
 

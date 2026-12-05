@@ -15,7 +15,7 @@ Read the repository's `AGENTS.md` and `docs/workflow.md` first; repo-local red l
 ## Steps
 
 1. **Prove the failure before editing**:
-   - **Code defect**: inspect source, callers, and logs read-only, then run a failing behavioral test or minimal runtime reproduction.
+   - **Code defect**: inspect source, callers, and logs read-only, then run a failing behavioral test or minimal runtime reproduction when available. When execution is unavailable and fixing is authorized, a minimal edit may proceed only if a concrete input, its specified expected behavior, and the complete reachable code path uniquely demonstrate the discrepancy without relying on any unverified environment assumption. Record that counterexample and the missing runtime verification. If attribution remains uncertain, stop before editing and identify the evidence needed.
    - **Checker / linter miss**: build a minimal negative fixture that demonstrates the missed violation.
    - **Documentation inaccuracy**: verify the conflicting claim against current source code, contract status, and link target.
 2. **Conditional second-opinion diagnosis (risk- and evidence-gated)**:
@@ -28,8 +28,8 @@ Read the repository's `AGENTS.md` and `docs/workflow.md` first; repo-local red l
    - Review and justify large diffs rather than compressing identifiers or statements to shave lines.
    - **Revert on falsification**: if a hypothesis fails, revert speculative edits completely before trying another approach — never stack patches on top of failed guesses.
 5. **Verify the fix**:
-   - Re-run the original failing repro and confirm it turns green.
-   - Run all applicable verification matrix checks from `docs/workflow.md`.
+   - Re-run the original failing repro and confirm it turns green (when runtime execution is unavailable, do not claim a green check — report the unexecuted repro and verification matrix checks honestly as unverified scope).
+   - Run all applicable verification matrix checks from `docs/workflow.md` that can execute in the current environment, and disclose any unexecuted checks explicitly.
 6. **Guard repeatable failure modes**:
    - Keep a compact behavioral regression test for code defects.
    - When a defect represents a universal mechanical invariant, graduate it into the repo's invariant checker with paired negative and positive fixtures.

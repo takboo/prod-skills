@@ -73,7 +73,7 @@ prod-bootstrap ──▶ prod-grill         ──▶ prod-repro (delegated dev 
 | :--- | :--- | :--- |
 | **`prod-bootstrap`** | Non-destructive setup for brand-new repos and additive, idempotent `AGENTS.md` upgrade for existing repos (preserving custom project red lines), plus EGM doc hierarchy, verification matrix, and optional gate scripts | `assets/docs/*`, `assets/gates/*`, `assets/runtime/mise.toml.tmpl` |
 | **`prod-grill`** | Codebase-grounded interview (`grill-me`) → Gate A probe (`handoff.json`) → Gate B 5-section ephemeral L2 plan with binding `Non-Goals` (kept intact until `prod-settle`) + risk- and evidence-gated 1-round red-team plan review | `assets/plan-L2.md.tmpl` |
-| **`prod-repro`** | Failing repro before editing, risk- and evidence-gated second-opinion diagnosis (discriminating experiments), strict diagnosis-only stop boundary, minimal root-cause diff, and revert on falsification | — |
+| **`prod-repro`** | Failing repro before editing (or a strict static counterexample only when execution is unavailable), risk- and evidence-gated second-opinion diagnosis (discriminating experiments), strict diagnosis-only stop boundary, minimal root-cause diff, and revert on falsification | — |
 | **`prod-audit`** | Read-only 5-axis risk audit: callers, lossless persistence, security/isolation guards, rollback & cross-repo boundary, EGM anti-drift | — |
 | **`prod-settle`** | Settle L2 contracts into L1 docs, delete L2 plan & index entry, audit L3 RFCs, and graduate recurring bugs into executable invariants **before** final review | — |
 | **`prod-verify`** | Run the union of affected `docs/workflow.md` matrix rows against the exact candidate tree and report honest evidence levels | — |
