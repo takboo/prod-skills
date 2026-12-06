@@ -1,15 +1,20 @@
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
+import selectors
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXT_REVIEW = REPO_ROOT / "skills" / "prod-gate" / "scripts" / "ext-review"
@@ -873,6 +878,113 @@ time.sleep(30)
                 proc.stdout.close()
             if proc.stderr:
                 proc.stderr.close()
+
+
+class TerminateProcessGroupTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        loader = importlib.machinery.SourceFileLoader("ext_review_module", str(EXT_REVIEW))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        assert spec is not None
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        cls.ext_review = module
+
+    def test_unreaped_session_leader_terminates_cleanly(self) -> None:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            start_new_session=True,
+        )
+        try:
+            result = self.ext_review.terminate_process_group(proc.pid, grace_sec=1.0)
+            self.assertTrue(result)
+            rc = proc.wait(timeout=5)
+            self.assertEqual(rc, -signal.SIGTERM)
+        finally:
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                proc.wait(timeout=5)
+
+    def test_escalates_to_sigkill_when_child_ignores_sigterm(self) -> None:
+        def wait_ready(proc: subprocess.Popen[str], label: str) -> None:
+            assert proc.stdout is not None
+            sel = selectors.DefaultSelector()
+            try:
+                sel.register(proc.stdout, selectors.EVENT_READ)
+                ready = sel.select(timeout=5.0)
+            finally:
+                sel.close()
+            self.assertTrue(ready, f"Timed out waiting for {label} readiness line")
+            line = proc.stdout.readline().strip()
+            self.assertEqual(line, "READY", f"Expected {label} READY line, got {line!r}")
+
+        leader: subprocess.Popen[str] | None = None
+        child: subprocess.Popen[str] | None = None
+        try:
+            leader = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import os, time; os.setpgid(0, 0); print('READY', flush=True); time.sleep(30)",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            wait_ready(leader, "leader")
+
+            child = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import os, signal, sys, time; os.setpgid(0, int(sys.argv[1])); signal.signal(signal.SIGTERM, signal.SIG_IGN); print('READY', flush=True); time.sleep(30)",
+                    str(leader.pid),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            wait_ready(child, "child")
+
+            self.assertEqual(os.getpgid(leader.pid), leader.pid)
+            self.assertEqual(os.getpgid(child.pid), leader.pid)
+
+            result = self.ext_review.terminate_process_group(leader.pid, grace_sec=0.3)
+            self.assertTrue(result)
+
+            leader_rc = leader.wait(timeout=5)
+            self.assertEqual(leader_rc, -signal.SIGTERM)
+            child_rc = child.wait(timeout=5)
+            self.assertEqual(child_rc, -signal.SIGKILL)
+        finally:
+            for p in (child, leader):
+                if p is None:
+                    continue
+                if p.poll() is None:
+                    p.kill()
+                    p.wait(timeout=5)
+                if p.stdout is not None:
+                    p.stdout.close()
+                if p.stderr is not None:
+                    p.stderr.close()
+
+    def test_poll_permission_error_returns_true_without_sigkill(self) -> None:
+        calls: list[tuple[int, int]] = []
+
+        def fake_killpg(pgid: int, sig: int) -> None:
+            calls.append((pgid, sig))
+            if sig == 0:
+                raise PermissionError(1, "Operation not permitted")
+
+        with mock.patch("os.killpg", side_effect=fake_killpg):
+            result = self.ext_review.terminate_process_group(42424, grace_sec=1.0)
+
+        self.assertTrue(result)
+        self.assertEqual(calls, [(42424, signal.SIGTERM), (42424, 0)])
+        self.assertNotIn((42424, signal.SIGKILL), calls)
 
 
 if __name__ == "__main__":

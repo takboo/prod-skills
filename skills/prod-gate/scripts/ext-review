@@ -567,7 +567,10 @@ def terminate_process_group(
     while time.monotonic() < deadline:
         try:
             os.killpg(pgid, 0)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
+            # On macOS (XNU), killpg(pgid, 0) raises EPERM once only unreaped
+            # zombie(s) remain in pgid; EPERM also avoids signaling an
+            # unsignalable/recycled PGID owned by another UID.
             return True
         time.sleep(0.1)
 
