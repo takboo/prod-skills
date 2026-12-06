@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  zero-install:
+    name: Zero-Install Core (${{ matrix.os }}, py${{ matrix.python-version }}, node${{ matrix.node-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.10"
+            node-version: "22"
+          - os: ubuntu-latest
+            python-version: "3.12"
+            node-version: "26"
+          - os: macos-latest
+            python-version: "3.12"
+            node-version: "26"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+          package-manager-cache: false
+      - name: Verify zero-install environment and runtimes
+        env:
+          EXPECTED_PYTHON: ${{ matrix.python-version }}
+        run: |
+          test ! -d node_modules
+          test -x skills/prod-gate/scripts/ext-review
+          test -x skills/prod-gate/scripts/delivery-policy
+          python3 --version
+          python3 -c 'import os, sys; exp = os.environ["EXPECTED_PYTHON"]; got = f"{sys.version_info.major}.{sys.version_info.minor}"; assert got == exp, f"Expected Python {exp}, got {got}"'
+          node --version
+      - name: Run Python stdlib test suite
+        run: npm run test:py
+      - name: Run zero-dependency doc gate tests
+        run: npm run test:docs
+      - name: Run repository EGM doc gate
+        run: node skills/prod-bootstrap/assets/gates/check-docs.mjs .
+
+  ast-invariants:
+    name: Optional AST Invariants (ubuntu-latest, node26)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: Install devDependencies (@babel/parser)
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Run JS/TS AST invariant and doc tests
+        run: npm run test:js

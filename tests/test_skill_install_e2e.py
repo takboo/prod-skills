@@ -239,15 +239,21 @@ class SkillInstallAndHygieneE2ETests(unittest.TestCase):
 
     def test_zero_business_hardcoding_and_core_skills_harness_agnostic(self) -> None:
         self_path = Path(__file__).resolve()
-        for path in REPO_ROOT.rglob("*"):
-            if not path.is_file() or ".git" in path.parts or path.resolve() == self_path:
-                continue
-            text = path.read_text(encoding="utf-8", errors="ignore")
-            for pattern in FORBIDDEN_BUSINESS_TERMS:
-                self.assertIsNone(
-                    re.search(pattern, text, re.IGNORECASE),
-                    f"Forbidden business term {pattern!r} leaked into {path.relative_to(REPO_ROOT)}",
-                )
+        ignored_dirs = (".git", "node_modules", ".venv", "__pycache__")
+        for dirpath, dirnames, filenames in os.walk(REPO_ROOT):
+            dirnames[:] = [d for d in dirnames if d not in ignored_dirs]
+            for filename in filenames:
+                if filename == ".git":
+                    continue
+                path = Path(dirpath) / filename
+                if not path.is_file() or path.resolve() == self_path:
+                    continue
+                text = path.read_text(encoding="utf-8", errors="ignore")
+                for pattern in FORBIDDEN_BUSINESS_TERMS:
+                    self.assertIsNone(
+                        re.search(pattern, text, re.IGNORECASE),
+                        f"Forbidden business term {pattern!r} leaked into {path.relative_to(REPO_ROOT)}",
+                    )
 
         for skill_name in CORE_SKILLS:
             skill_md = SKILLS_DIR / skill_name / "SKILL.md"
@@ -259,6 +265,22 @@ class SkillInstallAndHygieneE2ETests(unittest.TestCase):
                 self.assertIsNone(
                     re.search(pattern, text),
                     f"Harness-specific term {pattern!r} leaked into core skill {skill_name}",
+                )
+
+    def test_prod_gate_scripts_have_executable_bits(self) -> None:
+        for script_name in ("ext-review", "delivery-policy"):
+            script_path = SKILLS_DIR / "prod-gate" / "scripts" / script_name
+            with self.subTest(script=script_name):
+                self.assertFalse(script_path.is_symlink(), f"{script_path} must not be a symlink")
+                self.assertTrue(script_path.is_file(), f"Missing regular file {script_path}")
+                self.assertNotEqual(
+                    script_path.stat().st_mode & 0o111,
+                    0,
+                    f"{script_path} must have executable permission bits",
+                )
+                self.assertTrue(
+                    os.access(script_path, os.X_OK),
+                    f"{script_path} must be executable",
                 )
 
 

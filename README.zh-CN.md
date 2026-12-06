@@ -108,6 +108,8 @@ npm install
 npm test
 ```
 
+GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在推送或提 PR 至 `main` 时（以及手动 `workflow_dispatch`）镜像运行上述检查：`zero-install` 核心矩阵在不安装 `node_modules` 的环境下覆盖 Linux / macOS、Python `<3.11` / `>=3.11`（`3.10` / `3.12`）与 Node LTS（`22` / `26`），执行 `npm run test:py`、`npm run test:docs` 与 `check-docs.mjs`；独立的 `ast-invariants` 任务则通过 `--ignore-scripts` 安装可选 devDependency `@babel/parser` 并运行 `npm run test:js`。
+
 ---
 
 ## 致敬与灵感来源

@@ -108,6 +108,8 @@ npm install
 npm test
 ```
 
+GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) mirrors these checks on `push` and `pull_request` to `main` (plus `workflow_dispatch`): a `zero-install` core matrix verifies `npm run test:py`, `npm run test:docs`, and `check-docs.mjs` without `node_modules` across Linux and macOS on Python `<3.11` / `>=3.11` (`3.10` / `3.12`) and Node LTS (`22` / `26`), while a separate `ast-invariants` job installs the optional `@babel/parser` devDependency (`--ignore-scripts`) to run `npm run test:js`.
+
 ---
 
 ## Acknowledgments & Inspiration
