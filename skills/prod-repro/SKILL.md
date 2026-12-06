@@ -29,6 +29,7 @@ Read the repository's `AGENTS.md` and `docs/workflow.md` first; repo-local red l
    - **Revert on falsification**: if a hypothesis fails, revert speculative edits completely before trying another approach — never stack patches on top of failed guesses.
 5. **Verify the fix**:
    - Re-run the original failing repro and confirm it turns green (when runtime execution is unavailable, do not claim a green check — report the unexecuted repro and verification matrix checks honestly as unverified scope).
+   - If the fix removes, replaces, or relaxes an existing acceptance check, or changes the entry point it exercises, identify the behavior it protected. For an intentional contract change, cite the approved requirement and the test for the new expectation. For each regression the suite must still catch, cite the candidate check when equivalence is clear from the diff. Otherwise, retain the original check in the suite or record commands and results showing that both checks pass with the fix and both fail for the intended reason when only the old fault is reintroduced. Report any unverified result.
    - Run all applicable verification matrix checks from `docs/workflow.md` that can execute in the current environment, and disclose any unexecuted checks explicitly.
 6. **Guard repeatable failure modes**:
    - Keep a compact behavioral regression test for code defects.

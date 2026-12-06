@@ -16,6 +16,7 @@ Read `AGENTS.md`, `docs/workflow.md`, and the preserved L2 Contract + `Non-Goals
 ## 1. Snapshot Pinning & Review Execution
 
 1. Stage the settled candidate tree (including `prod-settle` changes) without touching unrelated work. Capture full OIDs: `BASE` (`git rev-parse --verify 'HEAD^{commit}'`) and `TARGET_TREE` (`git write-tree`).
+   - When an existing acceptance check or its execution path changes, ask in the brief for either channel, “Which violation of the current contract would the suite catch at `BASE` but miss at `TARGET_TREE`?” Trace the affected entry points and assertions to identify the candidate check that still catches the violation or show how it escapes. If execution is needed, compare the old and candidate checks against the same implementation with the same fault. For an intentional contract change, cite the approved requirement and the candidate test for the new expectation.
 2. Choose one of the two supported independent read-only review channels:
    - **Default — CLI sandbox (`review_channel: "ext_review_cli"`, `isolation_level: "os_readonly_sandbox"`)**:
      Run `scripts/ext-review run --session <id> --cwd <repo-root> --req <req.md> --review-base <BASE> --review-tree <TARGET_TREE> --require-verdict --min-isolation os_readonly_sandbox`, then evaluate with the default `--min-isolation os_readonly_sandbox`.
