@@ -8,7 +8,7 @@
 | Engineering workflow & verification matrix | [docs/workflow.md](workflow.md) |
 | Harness adapter guides | [Claude Code](adapters/claude-code.md) · [Codex CLI](adapters/codex.md) · [T3 Code](adapters/t3-code.md) |
 | Core 8 skills | [prod-bootstrap](../skills/prod-bootstrap/SKILL.md) · [prod-grill](../skills/prod-grill/SKILL.md) · [prod-repro](../skills/prod-repro/SKILL.md) · [prod-audit](../skills/prod-audit/SKILL.md) · [prod-settle](../skills/prod-settle/SKILL.md) · [prod-verify](../skills/prod-verify/SKILL.md) · [prod-gate](../skills/prod-gate/SKILL.md) · [prod-ship](../skills/prod-ship/SKILL.md) |
-| Optional harness skill | [prod-swarm](../skills/prod-swarm/SKILL.md) |
+| Optional harness skills | [prod-swarm](../skills/prod-swarm/SKILL.md) · [prod-orca](../skills/prod-orca/SKILL.md) (explicit invocation on a local Orca host) |
 
 ## L2 Active Plans (On-Demand, Deleted on Settlement)
 

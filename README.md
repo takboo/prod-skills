@@ -6,7 +6,7 @@
 
 Most AI coding workflows optimize for zero-to-one demos. `prod-skills` optimizes for **Day 2 through Year 3** — keeping docs truthful to disk, preventing agents from silently wiping production data or faking green checks, and breaking the sycophantic review loop where fixing one reviewer nit spawns three new bugs.
 
-No daemon. No orchestration framework. No database. Just **8 core self-contained Markdown skills** (plus 1 optional harness adapter `prod-swarm`), **Python 3 stdlib scripts**, and **parameterized gate templates** that drop cleanly into any repository.
+No daemon. No orchestration framework. No database. Just **8 core self-contained Markdown skills**, two optional harness adapters (`prod-swarm` and `prod-orca`), **Python 3 stdlib scripts**, and **parameterized gate templates** that drop cleanly into any repository.
 
 ---
 
@@ -23,7 +23,12 @@ npx skills add takboo/prod-skills --skill prod-ship
 npx skills add takboo/prod-skills --skill prod-gate
 npx skills add takboo/prod-skills --skill prod-bootstrap
 npx skills add takboo/prod-skills --skill prod-grill
+
+# Install just the optional Orca adapter
+npx skills add takboo/prod-skills --skill prod-orca
 ```
+
+With Orca and the relevant core skills available, explicitly invoke `$prod-orca Implement <change> on this machine`. Installing the full suite makes the adapter available. Ordinary delivery still follows `prod-ship`.
 
 You can also symlink or copy `skills/*` into `~/.agents/skills/`, `~/.claude/skills/`, `~/.codex/skills/`, `~/.cursor/skills/`, or pin them inside a repo's `.agents/skills/`.
 
@@ -80,6 +85,7 @@ prod-bootstrap ──▶ prod-grill         ──▶ prod-repro (delegated dev 
 | **`prod-gate`** | Immutable `BASE`+`TARGET_TREE` read-only review via `ext-review` (`os_readonly_sandbox`, default) or transparent orchestrator delegate (`review_channel: "orchestrator_delegate"`, `isolation_level: "orchestrator_delegate_readonly"` with verified receipt + `inspection_evidence`), 4-state Repro-Before-Patch triage, 2-fix circuit breaker, and deterministic 3-outcome derivation | `scripts/ext-review`, `scripts/delivery-policy` |
 | **`prod-ship`** | Natural-language default autopilot delivery coordinator: keeps the main session at architectural altitude, delegates implementation and independent read-only review separately (zero dev↔reviewer direct loops), and chains `prod-audit` → `prod-settle` → `prod-verify` → `prod-gate` before commit | — |
 | **`prod-swarm`** *(optional)* | Thin coordinator adapter mapping `prod-gate` onto Antigravity `/swarm` with zero dev↔reviewer direct loops | — |
+| **`prod-orca`** *(optional)* | Explicitly invoke local Orca workers for implementation and independent review bound to the same tree | [Receipt example](skills/prod-orca/references/receipt.md) |
 
 ---
 
@@ -87,12 +93,12 @@ prod-bootstrap ──▶ prod-grill         ──▶ prod-repro (delegated dev 
 
 | Component | Runtime Requirement | Notes |
 | :--- | :--- | :--- |
-| **Core 8 `SKILL.md` protocols** *(+ optional `prod-swarm`)* | None (plain Markdown) | Native to Claude Code, Codex CLI, Cursor, Antigravity / T3. Protocols are written in concise English; agents reply in the user's language and match target repo doc language. |
+| **Core 8 `SKILL.md` protocols** | None (plain Markdown) | Native to Claude Code, Codex CLI, Cursor, Antigravity / T3. Protocols are written in concise English; agents reply in the user's language and match target repo doc language. |
 | **`ext-review` & `delivery-policy`** | **Python 3 stdlib only** | Zero Node.js or pip dependencies. `ext-review` ships the verified `codex` backend (`os_readonly_sandbox`, fail-closed `--min-isolation`); `delivery-policy` evaluates both CLI sandbox receipts and transparent orchestrator delegated review receipts (`review_channel: "orchestrator_delegate"`, `isolation_level: "orchestrator_delegate_readonly"` with verified `inspection_evidence`). |
 | **`check-docs.mjs`** *(optional reference gate)* | **Node.js (zero npm deps)** | Parameterized via `egm-docs.config.json`. Non-Node repos may run it via Node or declare their own native doc check in `docs/workflow.md`. |
 | **`check-invariants.mjs` / `design-lint.mjs`** *(optional)* | Node.js + repo devDeps (`@babel/parser` / `postcss`) | JS/TS/JSX AST scanner with pluggable `invariants.rules.mjs` and paired positive/negative fixtures. |
 
-Harness setup guides: [Claude Code](docs/adapters/claude-code.md) · [Codex CLI](docs/adapters/codex.md) · [T3 Code](docs/adapters/t3-code.md) · [Antigravity `/swarm`](skills/prod-swarm/SKILL.md).
+Harness setup guides: [Claude Code](docs/adapters/claude-code.md) · [Codex CLI](docs/adapters/codex.md) · [T3 Code](docs/adapters/t3-code.md) · [Antigravity `/swarm`](skills/prod-swarm/SKILL.md) · [Orca](skills/prod-orca/SKILL.md).
 
 ---
 

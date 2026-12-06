@@ -6,7 +6,7 @@
 
 绝大多数 AI 编程工作流为“从 0 到 1 的 Demo”优化；`prod-skills` 专为 **上线后的长期演进与维护** 而设计——让文档与磁盘代码保持一致、阻止 Agent 静默破坏生产数据或拿 Mock 冒充真机通过，并从机制上终结「为讨好评审不断打补丁 → 不断制造新 Bug」的返工死循环。
 
-无守护进程、无重型编排框架、无数据库依赖。仅由 **8 个核心自包含 Markdown Skill**（另附 1 个可选宿主适配 `prod-swarm`）、**Python 3 标准库脚本** 与 **可参数化可执行门禁模板** 组成，可无损接入任意技术栈仓库。
+无守护进程、无重型编排框架、无数据库依赖。仅由 **8 个核心自包含 Markdown Skill**、两个可选宿主适配器（`prod-swarm` 和 `prod-orca`）、**Python 3 标准库脚本** 与 **可参数化可执行门禁模板** 组成，可无损接入任意技术栈仓库。
 
 ---
 
@@ -23,7 +23,12 @@ npx skills add takboo/prod-skills --skill prod-ship
 npx skills add takboo/prod-skills --skill prod-gate
 npx skills add takboo/prod-skills --skill prod-bootstrap
 npx skills add takboo/prod-skills --skill prod-grill
+
+# 单独安装可选的 Orca 适配器
+npx skills add takboo/prod-skills --skill prod-orca
 ```
+
+本机已有 Orca 和相应核心技能时，可输入 `$prod-orca 在本机实现 <改动>` 显式调用。全量安装也会提供此适配器，普通交付仍默认走 `prod-ship`。
 
 也可直接软链或复制到 `~/.agents/skills/`、`~/.claude/skills/`、`~/.codex/skills/`、`~/.cursor/skills/`，或钉死在项目仓库的 `.agents/skills/` 中随 Git 共享。
 
@@ -80,6 +85,7 @@ prod-bootstrap ──▶ prod-grill           ──▶ prod-repro（委托实�
 | **`prod-gate`** | 基于不可变 `BASE`+`TARGET_TREE` 的独立只读评审：默认 `ext-review`（`os_readonly_sandbox`）或透明编排器委托评审（`review_channel: "orchestrator_delegate"`、`isolation_level: "orchestrator_delegate_readonly"`，配已验回执与 `inspection_evidence`），四态 Repro-Before-Patch 裁决、2 次修复熔断与三终态确定性推导 | `scripts/ext-review`、`scripts/delivery-policy` |
 | **`prod-ship`** | 自然语言默认自动驾驶交付协调器：主会话保持架构/协调高度，实现与独立只读评审分离（零开发↔评审直连），自动串联 `prod-audit` → `prod-settle` → `prod-verify` → `prod-gate` 并停在提交前 | — |
 | **`prod-swarm`** *(可选)* | 面向 Antigravity `/swarm` 的极薄协调器适配层（保持开发与外部评审零直连） | — |
+| **`prod-orca`** *(可选)* | 显式调用本机 Orca 工作会话，分别完成实现和绑定同一候选树的独立评审 | [评审回执示例](skills/prod-orca/references/receipt.md) |
 
 ---
 
@@ -87,12 +93,12 @@ prod-bootstrap ──▶ prod-grill           ──▶ prod-repro（委托实�
 
 | 组件 | 运行时依赖 | 说明 |
 | :--- | :--- | :--- |
-| **核心 8 个 `SKILL.md` 协议** *（另附可选 `prod-swarm`）* | 无（纯 Markdown） | 原生适配 Claude Code、Codex CLI、Cursor、Antigravity / T3。协议层用精炼英文编写，自动按用户语言回复并适配目标仓文档语言。 |
+| **核心 8 个 `SKILL.md` 协议** | 无（纯 Markdown） | 原生适配 Claude Code、Codex CLI、Cursor、Antigravity / T3。协议层用精炼英文编写，自动按用户语言回复并适配目标仓文档语言。 |
 | **`ext-review` 与 `delivery-policy`** | **仅 Python 3 标准库** | 零 Node.js 与第三方包依赖。`ext-review` 提供经实证的 `codex` 后端（`os_readonly_sandbox`，`--min-isolation` Fail-Closed）；`delivery-policy` 同时支持 CLI 沙盒回执与透明编排器委托评审回执（`review_channel: "orchestrator_delegate"`、`isolation_level: "orchestrator_delegate_readonly"` 与已验 `inspection_evidence`）。 |
 | **`check-docs.mjs`** *(可选参考文档门禁)* | **Node.js（零 npm 依赖）** | 通过 `egm-docs.config.json` 参数化。非 Node 仓库可用系统 Node 运行，或在 `docs/workflow.md` 登记原生文档检查命令。 |
 | **`check-invariants.mjs` / `design-lint.mjs`** *(可选)* | Node.js + 项目 devDeps（`@babel/parser` / `postcss`） | JS/TS/JSX AST 扫描引擎，配可插拔 `invariants.rules.mjs` 与成对正/负向夹具单测。 |
 
-宿主适配指南：[Claude Code](docs/adapters/claude-code.md) · [Codex CLI](docs/adapters/codex.md) · [T3 Code](docs/adapters/t3-code.md) · [Antigravity `/swarm`](skills/prod-swarm/SKILL.md)。
+宿主适配指南：[Claude Code](docs/adapters/claude-code.md) · [Codex CLI](docs/adapters/codex.md) · [T3 Code](docs/adapters/t3-code.md) · [Antigravity `/swarm`](skills/prod-swarm/SKILL.md) · [Orca](skills/prod-orca/SKILL.md)。
 
 ---
 

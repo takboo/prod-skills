@@ -20,6 +20,12 @@ Take the union of all rows matching touched files and callers.
 | Optional JS/TS AST invariant gate (`skills/prod-bootstrap/assets/gates/check-invariants.mjs`, `tests/test_check_invariants.mjs`) | `npm run test:js` *(conditional: requires devDependency `@babel/parser` via `npm install`)* | AST invariant rules pass paired positive/negative fixtures | Local Behavioral |
 | CI workflow (`.github/workflows/ci.yml`) | `npm run test:py`, `npm run test:docs`, `node skills/prod-bootstrap/assets/gates/check-docs.mjs .` *(plus `npm run test:js` when `@babel/parser` is installed)* | Mirrored zero-install checks and optional AST invariant tests pass locally; executable bits preserved on `skills/prod-gate/scripts/*` | Local Behavioral *(GitHub Actions execution: `Real Integration`)* |
 
+## Optional Orca integration evidence
+
+The [Orca adapter](../skills/prod-orca/SKILL.md) uses the existing documentation and skills rows. To claim **Real Integration**, identify the local Orca build, workspace and candidate tree. Exercise a supervised dispatch through its terminal Task outcome, recover its full scoped result and evaluate the attributable cross-provider receipt with the same-tree gates. For a clean, passing candidate, verify approval with the explicit delegate isolation level and the lower-isolation advisory. Re-evaluate under the default OS minimum and with stale or incomplete receipt evidence and verify escalation. A test of recovery from outside Orca covers that path only when the external coordinator actually retrieves the matching result.
+
+Record the exercised host, channel, commands, results and gaps outside the checkout. CI provides local behavioral coverage and has no Orca runtime dependency.
+
 ## CI Mirror
 
 GitHub Actions ([.github/workflows/ci.yml](../.github/workflows/ci.yml)) mirrors this matrix on `push` and `pull_request` targeting `main`, plus manual `workflow_dispatch`, with top-level `contents: read` permissions and PR-only concurrency cancellation (per-ref groups on `pull_request`, per-run `github.run_id` groups on non-PR pushes and manual dispatches so queued `main` runs are never cancelled):
