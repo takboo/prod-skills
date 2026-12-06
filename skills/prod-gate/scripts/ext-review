@@ -11,8 +11,10 @@ Security & correctness guarantees:
    `--ignore-rules`, `--disable hooks/plugins/apps/skill_mcp_dependency_install`,
    `approval_policy="never"`, `approvals_reviewer="user"`, and automatic disabling
    of ancestor project `.codex/config.toml` `mcp_servers` entries.
-3. Immutable Git snapshot pinning (`--review-base` + `--review-tree`), local-only
-   `cat-file --batch-check` (`GIT_NO_LAZY_FETCH=1`), and full repo-wide diff check.
+3. Immutable Git snapshot pinning (`--review-base` + `--review-tree`), enforcing
+   local-only Git reads via both `GIT_NO_LAZY_FETCH=1` and `GIT_ALLOW_PROTOCOL=""`
+   across `cat-file --batch-check`, full repo-wide diff check, and child reviewer
+   environment.
 4. State directory priority: `$EXT_REVIEW_STATE_DIR` -> `<git-common-dir>/ext-review/uid-<uid>`
    -> `${XDG_CACHE_HOME:-$HOME/.cache}/ext-review/uid-<uid>`, enforcing `0o700`
    ownership and symlink refusal (`O_NOFOLLOW`/`O_EXCL`).
@@ -28,6 +30,7 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import signal
 import stat
 import subprocess
@@ -46,7 +49,6 @@ MODEL_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
 OID_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 REVIEW_DIFF_ARGS = (
-    "--no-lazy-fetch",
     "--no-replace-objects",
     "diff",
     "--no-relative",
@@ -179,6 +181,8 @@ def build_clean_env() -> Dict[str, str]:
     env: Dict[str, str] = {
         "PATH": ":".join(TRUSTED_BIN_DIRS),
         "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_ALLOW_PROTOCOL": "",
     }
     for key in PASSTHROUGH_ENV_KEYS:
         val = os.environ.get(key)
@@ -318,6 +322,83 @@ def is_git_worktree(git_bin: str, cwd: str, env: Dict[str, str]) -> bool:
         return False
 
 
+def _format_stderr_tail(tail_text: str, max_chars: int = 240) -> str:
+    lines = [" ".join(ln.split()) for ln in tail_text.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    last_line = lines[-1]
+    if len(last_line) > max_chars:
+        return "..." + last_line[-(max_chars - 3) :]
+    if len(lines) >= 2:
+        prev = lines[-2]
+        if len(prev) + 3 + len(last_line) <= max_chars:
+            return f"{prev} | {last_line}"
+    return last_line
+
+
+def _run_diff_with_bounded_stderr(
+    cmd: List[str],
+    cwd: str,
+    env: Dict[str, str],
+    deadline: float,
+    max_stderr_bytes: int = 16384,
+) -> Tuple[int, str]:
+    start_time = time.monotonic()
+    timeout_budget = max(0.1, deadline - start_time)
+    diff_deadline = start_time + timeout_budget
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    sel: Optional[selectors.BaseSelector] = None
+    tail = bytearray()
+    try:
+        err_stream = proc.stderr
+        if err_stream is None:
+            raise OSError("Missing stderr pipe for git diff subprocess")
+        fd = err_stream.fileno()
+        os.set_blocking(fd, False)
+        sel = selectors.DefaultSelector()
+        sel.register(fd, selectors.EVENT_READ)
+        while True:
+            remaining = diff_deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(cmd, timeout=timeout_budget)
+            if not sel.select(timeout=remaining):
+                raise subprocess.TimeoutExpired(cmd, timeout=timeout_budget)
+            try:
+                chunk = os.read(fd, 4096)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                break
+            if len(chunk) >= max_stderr_bytes:
+                tail[:] = chunk[-max_stderr_bytes:]
+            else:
+                tail.extend(chunk)
+                excess = len(tail) - max_stderr_bytes
+                if excess > 0:
+                    del tail[:excess]
+        rc = proc.wait(timeout=max(0.05, diff_deadline - time.monotonic()))
+        return rc, tail.decode("utf-8", errors="replace")
+    finally:
+        if sel is not None:
+            sel.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
+        if proc.returncode is None:
+            terminate_process_group(proc.pid, grace_sec=1.0)
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+
+
 def check_review_objects(
     git_bin: str,
     base: Optional[str],
@@ -332,6 +413,7 @@ def check_review_objects(
         fail("--review-base and --review-tree must be supplied together")
     if not all(OID_RE.fullmatch(oid) for oid in (base, tree)):
         fail("Review objects must be full lowercase hexadecimal Git object IDs")
+    git_local_env = {**env, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
     try:
         result = subprocess.run(
             [
@@ -345,7 +427,7 @@ def check_review_objects(
             input=f"{base}\n{tree}\n",
             capture_output=True,
             text=True,
-            env={**env, "GIT_NO_LAZY_FETCH": "1"},
+            env=git_local_env,
             timeout=5,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -358,19 +440,24 @@ def check_review_objects(
             "--review-base must be an existing full commit ID and --review-tree an existing full tree ID in --cwd"
         )
     try:
-        diff = subprocess.run(
+        diff_rc, tail_err = _run_diff_with_bounded_stderr(
             [git_bin, *REVIEW_DIFF_ARGS, base, tree, "--"],
             cwd=cwd,
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=max(0.1, deadline - time.monotonic()),
+            env=git_local_env,
+            deadline=deadline,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         fail(f"Could not finish the full local Git review diff: {exc}")
-    if diff.returncode != 0:
+    if diff_rc != 0:
+        detail = _format_stderr_tail(tail_err)
+        suffix = (
+            f" (git exit {diff_rc}: {detail})"
+            if detail
+            else f" (git exit {diff_rc})"
+        )
         fail(
-            "Full Git review diff unavailable with lazy fetch disabled; verify that trees and blobs are present locally"
+            "Full Git review diff unavailable with lazy fetch disabled; "
+            f"verify that trees and blobs are present locally{suffix}"
         )
 
 
@@ -673,9 +760,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             "# Immutable Git review target\n"
             "Inspect the exact Git objects below for code, callers, and line numbers. "
             "The live worktree, index, and prior turns may represent other revisions.\n"
-            f"git {' '.join(REVIEW_DIFF_ARGS)} {args.review_base} {args.review_tree} --\n"
+            f"GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= git {' '.join(REVIEW_DIFF_ARGS)} {args.review_base} {args.review_tree} --\n"
             "Keep comparisons repository-wide with --no-relative and no limiting pathspec.\n"
-            f"Read candidate files with git --no-lazy-fetch --no-replace-objects show '{args.review_tree}:path/to/file'.\n\n"
+            f"Read candidate files with GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= git --no-replace-objects show '{args.review_tree}:path/to/file'.\n\n"
             + req_content
         )
     project_mcp_disables = find_project_mcp_disables(resolved_cwd)

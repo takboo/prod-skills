@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -261,6 +262,409 @@ print(json.dumps({{"type": "turn.completed"}}))
         )
         self.assertNotEqual(res_missing.returncode, 0)
         self.assertIn("existing full tree ID", res_missing.stderr)
+
+    def _resolve_real_git(self) -> str:
+        real_git = shutil.which("git")
+        if not real_git:
+            for candidate in (
+                "/opt/homebrew/bin/git",
+                "/usr/local/bin/git",
+                "/usr/bin/git",
+                "/bin/git",
+            ):
+                if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                    real_git = candidate
+                    break
+        self.assertTrue(real_git, "Expected a real git executable on PATH or trusted paths")
+        assert real_git is not None
+        return os.path.abspath(real_git)
+
+    def _make_legacy_git_shim(self, name: str, log_path: Path | None = None) -> Path:
+        real_git = self._resolve_real_git()
+        log_block = ""
+        if log_path is not None:
+            log_block = f"""
+with Path({str(log_path)!r}).open("a", encoding="utf-8") as fh:
+    fh.write(
+        json.dumps(
+            {{
+                "git_no_lazy_fetch": os.environ.get("GIT_NO_LAZY_FETCH"),
+                "git_allow_protocol": os.environ.get("GIT_ALLOW_PROTOCOL"),
+                "argv": argv,
+            }}
+        )
+        + "\\n"
+    )
+"""
+        return make_fake_codex(
+            self.root / name,
+            f"""
+import json, os, sys
+from pathlib import Path
+
+argv = sys.argv[1:]
+{log_block}
+if "--no-lazy-fetch" in argv:
+    sys.stderr.write("unknown option: --no-lazy-fetch\\n")
+    sys.exit(129)
+env = dict(os.environ)
+env.pop("GIT_NO_LAZY_FETCH", None)
+os.execve({real_git!r}, [{real_git!r}, *argv], env)
+""",
+        )
+
+    @staticmethod
+    def _snapshot_git_objects(repo_dir: Path) -> tuple[list[tuple[str, int]], list[str]]:
+        objects_dir = repo_dir / ".git" / "objects"
+        pack_dir = objects_dir / "pack"
+        packs = (
+            sorted((p.name, p.stat().st_size) for p in pack_dir.iterdir() if p.is_file())
+            if pack_dir.is_dir()
+            else []
+        )
+        loose = sorted(
+            f"{d.name}/{f.name}"
+            for d in objects_dir.iterdir()
+            if d.is_dir() and len(d.name) == 2 and d.name not in ("info", "pack")
+            for f in d.iterdir()
+            if f.is_file()
+        )
+        return packs, loose
+
+    def test_git_pre_245_compatibility_and_no_lazy_fetch_env(self) -> None:
+        git_log = self.root / "git-invocations.jsonl"
+        fake_git = self._make_legacy_git_shim("fake-git-pre-245", log_path=git_log)
+
+        codex_env_log = self.root / "codex-env.json"
+        probe_codex = make_fake_codex(
+            self.root / "fake-codex-env-probe",
+            f"""
+import json, os, sys
+from pathlib import Path
+
+Path({str(codex_env_log)!r}).write_text(
+    json.dumps(
+        {{
+            "GIT_NO_LAZY_FETCH": os.environ.get("GIT_NO_LAZY_FETCH"),
+            "GIT_ALLOW_PROTOCOL": os.environ.get("GIT_ALLOW_PROTOCOL"),
+        }}
+    ),
+    encoding="utf-8",
+)
+args = sys.argv[1:]
+out_path = Path(args[args.index("-o") + 1])
+out_path.write_text("Verdict: LGTM\\n\\nAll checks passed.\\n", encoding="utf-8")
+print(json.dumps({{"type": "thread.started", "thread_id": "thread-12345678"}}))
+print(json.dumps({{"type": "turn.completed"}}))
+""",
+        )
+        git_env = {
+            "EXT_REVIEW_GIT_BIN": str(fake_git),
+            "EXT_REVIEW_CODEX_BIN": str(probe_codex),
+            "GIT_NO_LAZY_FETCH": "0",
+            "GIT_ALLOW_PROTOCOL": "file:https",
+        }
+
+        res_dry = self.run_cli(
+            [
+                "run",
+                "--session", "s-git243",
+                "--cwd", str(self.repo),
+                "--req", str(self.req),
+                "--review-base", self.base,
+                "--review-tree", self.tree,
+                "--require-verdict",
+                "--dry-run",
+            ],
+            extra_env=git_env,
+        )
+        self.assertEqual(res_dry.returncode, 0, res_dry.stderr)
+        self.assertEqual(json.loads(res_dry.stdout)["status"], "dry_run")
+
+        dry_entries = [
+            json.loads(line)
+            for line in git_log.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        git_log.unlink()
+
+        res_live = self.run_cli(
+            [
+                "run",
+                "--session", "s-git243",
+                "--cwd", str(self.repo),
+                "--req", str(self.req),
+                "--review-base", self.base,
+                "--review-tree", self.tree,
+                "--require-verdict",
+            ],
+            extra_env=git_env,
+        )
+        self.assertEqual(res_live.returncode, 0, res_live.stderr)
+        live_data = json.loads(res_live.stdout)
+        self.assertEqual(live_data["status"], "ok")
+
+        live_entries = [
+            json.loads(line)
+            for line in git_log.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+        for label, entries in (("dry-run", dry_entries), ("live", live_entries)):
+            self.assertTrue(entries, f"Expected git invocations during {label}")
+            for entry in entries:
+                self.assertNotIn("--no-lazy-fetch", entry["argv"])
+            cat_file_calls = [e for e in entries if "cat-file" in e["argv"]]
+            diff_calls = [e for e in entries if "diff" in e["argv"]]
+            self.assertEqual(
+                len(cat_file_calls), 1, f"Expected 1 cat-file call in {label}: {entries}"
+            )
+            self.assertEqual(
+                len(diff_calls), 1, f"Expected 1 diff call in {label}: {entries}"
+            )
+            self.assertEqual(cat_file_calls[0]["git_no_lazy_fetch"], "1")
+            self.assertEqual(cat_file_calls[0]["git_allow_protocol"], "")
+            self.assertEqual(diff_calls[0]["git_no_lazy_fetch"], "1")
+            self.assertEqual(diff_calls[0]["git_allow_protocol"], "")
+
+        req_snapshot = Path(live_data["output_file"]).parent / "req.md"
+        self.assertTrue(req_snapshot.is_file(), f"Missing attempt req.md at {req_snapshot}")
+        req_text = req_snapshot.read_text(encoding="utf-8")
+        self.assertIn(
+            "GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= git --no-replace-objects diff",
+            req_text,
+        )
+        self.assertIn(
+            f"GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= git --no-replace-objects show '{self.tree}:path/to/file'",
+            req_text,
+        )
+        self.assertNotIn("--no-lazy-fetch", req_text)
+
+        self.assertTrue(codex_env_log.is_file(), "Expected probe codex to record child env")
+        codex_env = json.loads(codex_env_log.read_text(encoding="utf-8"))
+        self.assertEqual(codex_env["GIT_NO_LAZY_FETCH"], "1")
+        self.assertEqual(codex_env["GIT_ALLOW_PROTOCOL"], "")
+
+    def test_partial_clone_with_reachable_promisor_fails_closed_on_legacy_git(self) -> None:
+        setup_env = {
+            **os.environ,
+            "HOME": str(self.root / "home"),
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_ALLOW_PROTOCOL": "file",
+            "GIT_NO_LAZY_FETCH": "0",
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+        }
+        Path(setup_env["HOME"]).mkdir(exist_ok=True)
+        real_git = self._resolve_real_git()
+        legacy_git = self._make_legacy_git_shim("fake-git-legacy-partial")
+
+        origin = self.root / "origin.git"
+        subprocess.run(
+            [real_git, "init", "--bare", "-b", "main", str(origin)],
+            env=setup_env,
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [real_git, "-C", str(origin), "config", "uploadpack.allowFilter", "true"],
+            env=setup_env,
+            check=True,
+            capture_output=True,
+        )
+
+        seed = self.root / "seed"
+        seed.mkdir()
+        subprocess.run([real_git, "init", "-b", "main"], cwd=seed, env=setup_env, check=True, capture_output=True)
+        (seed / "app.txt").write_text("v1\n", encoding="utf-8")
+        subprocess.run([real_git, "add", "app.txt"], cwd=seed, env=setup_env, check=True, capture_output=True)
+        subprocess.run([real_git, "commit", "-m", "c1"], cwd=seed, env=setup_env, check=True, capture_output=True)
+        c1 = subprocess.run(
+            [real_git, "rev-parse", "HEAD"], cwd=seed, env=setup_env, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        t1 = subprocess.run(
+            [real_git, "rev-parse", "HEAD^{tree}"], cwd=seed, env=setup_env, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        c1_blob = subprocess.run(
+            [real_git, "rev-parse", "HEAD:app.txt"], cwd=seed, env=setup_env, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+        (seed / "app.txt").write_text("v2\n", encoding="utf-8")
+        subprocess.run([real_git, "add", "app.txt"], cwd=seed, env=setup_env, check=True, capture_output=True)
+        subprocess.run([real_git, "commit", "-m", "c2"], cwd=seed, env=setup_env, check=True, capture_output=True)
+        t2 = subprocess.run(
+            [real_git, "rev-parse", "HEAD^{tree}"], cwd=seed, env=setup_env, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+        origin_uri = origin.as_uri()
+        subprocess.run(
+            [real_git, "remote", "add", "origin", origin_uri],
+            cwd=seed,
+            env=setup_env,
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [real_git, "push", "-u", "origin", "main"],
+            cwd=seed,
+            env=setup_env,
+            check=True,
+            capture_output=True,
+        )
+
+        # 1. Blobless partial clone: c1 commit and c2^{tree} (t2) exist locally,
+        #    while c1:app.txt blob is missing locally on the reachable file:// promisor remote.
+        blobless = self.root / "blobless"
+        subprocess.run(
+            [real_git, "clone", "--filter=blob:none", origin_uri, str(blobless)],
+            env=setup_env,
+            check=True,
+            capture_output=True,
+        )
+        local_only_env = {**setup_env, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+        self.assertNotEqual(
+            subprocess.run(
+                [real_git, "-C", str(blobless), "cat-file", "-e", c1_blob],
+                env=local_only_env,
+                capture_output=True,
+            ).returncode,
+            0,
+            "Expected c1:app.txt blob to be missing locally in blobless partial clone",
+        )
+        blobless_before = self._snapshot_git_objects(blobless)
+        res_blobless = self.run_cli(
+            [
+                "run",
+                "--session", "s-partial-blobless",
+                "--cwd", str(blobless),
+                "--req", str(self.req),
+                "--review-base", c1,
+                "--review-tree", t2,
+            ],
+            extra_env={"EXT_REVIEW_GIT_BIN": str(legacy_git)},
+        )
+        blobless_after = self._snapshot_git_objects(blobless)
+        self.assertNotEqual(res_blobless.returncode, 0)
+        self.assertIn(
+            "Full Git review diff unavailable with lazy fetch disabled",
+            res_blobless.stderr,
+        )
+        self.assertIn("git exit 128", res_blobless.stderr)
+        self.assertIn("fatal:", res_blobless.stderr)
+        self.assertEqual(blobless_before, blobless_after)
+        self.assertFalse(self.marker.exists())
+
+        # 2. Treeless partial clone: c1 commit is local, c1^{tree} (t1) is missing
+        #    locally on the reachable file:// promisor remote (hits cat-file --batch-check).
+        treeless = self.root / "treeless"
+        subprocess.run(
+            [real_git, "clone", "--filter=tree:0", origin_uri, str(treeless)],
+            env=setup_env,
+            check=True,
+            capture_output=True,
+        )
+        self.assertNotEqual(
+            subprocess.run(
+                [real_git, "-C", str(treeless), "cat-file", "-e", t1],
+                env=local_only_env,
+                capture_output=True,
+            ).returncode,
+            0,
+            "Expected c1^{tree} to be missing locally in treeless partial clone",
+        )
+        treeless_before = self._snapshot_git_objects(treeless)
+        res_treeless = self.run_cli(
+            [
+                "run",
+                "--session", "s-partial-treeless",
+                "--cwd", str(treeless),
+                "--req", str(self.req),
+                "--review-base", c1,
+                "--review-tree", t1,
+            ],
+            extra_env={"EXT_REVIEW_GIT_BIN": str(legacy_git)},
+        )
+        treeless_after = self._snapshot_git_objects(treeless)
+        self.assertNotEqual(res_treeless.returncode, 0)
+        self.assertEqual(treeless_before, treeless_after)
+        self.assertFalse(self.marker.exists())
+
+    def test_diff_stderr_bounded_streaming_preserves_final_fatal_line(self) -> None:
+        real_git = self._resolve_real_git()
+        noisy_git = make_fake_codex(
+            self.root / "fake-git-noisy-diff",
+            f"""
+import os, sys
+
+argv = sys.argv[1:]
+if "diff" in argv:
+    chunk = (b"warning: noisy warning line " + b"x" * 90 + b"\\n") * 200
+    for _ in range(100):
+        sys.stderr.buffer.write(chunk)
+    sys.stderr.buffer.write(b"fatal: invalid diff configuration\\n")
+    sys.stderr.buffer.flush()
+    sys.exit(128)
+os.execv({real_git!r}, [{real_git!r}, *argv])
+""",
+        )
+        res = self.run_cli(
+            [
+                "run",
+                "--session", "s-noisy-diff",
+                "--cwd", str(self.repo),
+                "--req", str(self.req),
+                "--review-base", self.base,
+                "--review-tree", self.tree,
+            ],
+            extra_env={"EXT_REVIEW_GIT_BIN": str(noisy_git)},
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "Full Git review diff unavailable with lazy fetch disabled", res.stderr
+        )
+        self.assertIn("git exit 128", res.stderr)
+        self.assertIn("fatal: invalid diff configuration", res.stderr)
+        self.assertLess(len(res.stderr), 600)
+        self.assertFalse(self.marker.exists())
+
+    def test_missing_blob_in_review_tree_fails_closed_with_diff_diagnostic(self) -> None:
+        git_env = {
+            **os.environ,
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+        }
+        blob_oid = subprocess.run(
+            ["git", "rev-parse", f"{self.tree}:app.txt"],
+            cwd=self.repo,
+            env=git_env,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        blob_path = self.repo / ".git" / "objects" / blob_oid[:2] / blob_oid[2:]
+        self.assertTrue(blob_path.is_file(), f"Expected loose blob object at {blob_path}")
+        blob_path.chmod(0o600)
+        blob_path.unlink()
+
+        res = self.run_cli(
+            [
+                "run",
+                "--session", "s-missing-blob",
+                "--cwd", str(self.repo),
+                "--req", str(self.req),
+                "--review-base", self.base,
+                "--review-tree", self.tree,
+            ]
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "Full Git review diff unavailable with lazy fetch disabled", res.stderr
+        )
+        self.assertIn("git exit", res.stderr)
+        self.assertFalse(self.marker.exists())
 
     def test_run_dedup_resume_and_mutable_doc_no_reuse(self) -> None:
         out_mirror = self.root / "mirror.md"
