@@ -26,6 +26,14 @@ Default delivery workflow for non-trivial features, refactors, and bugfixes. Gro
 4. **Allowed direct-edit exceptions**:
    - Edit directly in the main session **ONLY** for: (a) non-code coordinator state files (e.g., temporary review briefs/receipts), (b) hosts that genuinely lack subagent/delegation capability, or (c) higher-priority host/runtime rules that forbid delegating a bounded/small fix.
    - When a higher-priority host/runtime rule mandates an inline fix, obey that host rule, keep the inline edit strictly bounded, and disclose transparently in the handoff that the host restriction prevented strict delegation (just as any unavailable delegation or cross-provider review degradation must be reported honestly).
+5. **Single-Coordinator Scheduling Adapter Resolution**:
+   - Exactly one coordinator owns routing and runtime state per delivery; once a scheduling adapter is selected, do not duplicate dispatches or cross-route into another host's orchestrator.
+   - Resolve scheduling in strict priority order:
+     1. Higher-priority host and permission constraints;
+     2. User's explicit adapter or baseline choice (if an explicitly requested adapter is uninstalled, lacks required runtime/tools, or fails session binding, explain why clearly and stop without silent fallback; if the user explicitly requests the generic baseline or default OS-sandbox review, honor it);
+     3. An installed optional scheduling adapter that the user explicitly opted into via host or repository instructions **AND** that passes both **host-ownership** and **dispatch-availability** verification for the current session;
+     4. Generic host delegation fallback (installing an optional adapter makes it available only; never auto-enable without explicit opt-in).
+   - Keep three concerns independent: **host ownership** (who owns the session), **dispatch availability** (whether worker dispatch is currently reachable and bound for the target workspace), and **review channel** (`prod-gate/scripts/ext-review` with `os_readonly_sandbox` remains the default and composes directly with any scheduling adapter; lower-isolation `orchestrator_delegate_readonly` requires explicit policy opt-in and a verified receipt).
 
 ## 2. Automatic Phase Chaining
 

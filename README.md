@@ -6,7 +6,7 @@
 
 Most AI coding workflows optimize for zero-to-one demos. `prod-skills` optimizes for **Day 2 through Year 3** — keeping docs truthful to disk, preventing agents from silently wiping production data or faking green checks, and breaking the sycophantic review loop where fixing one reviewer nit spawns three new bugs.
 
-No daemon. No orchestration framework. No database. Just **8 core self-contained Markdown skills**, two optional harness adapters (`prod-swarm` and `prod-orca`), **Python 3 stdlib scripts**, and **parameterized gate templates** that drop cleanly into any repository.
+No daemon. No orchestration framework. No database. Just **8 core self-contained Markdown skills**, three optional harness adapters (`prod-t3`, `prod-orca`, and `prod-swarm`), **Python 3 stdlib scripts**, and **parameterized gate templates** that drop cleanly into any repository.
 
 ---
 
@@ -24,11 +24,13 @@ npx skills add takboo/prod-skills --skill prod-gate
 npx skills add takboo/prod-skills --skill prod-bootstrap
 npx skills add takboo/prod-skills --skill prod-grill
 
-# Install just the optional Orca adapter
+# Or install a single optional harness adapter
+npx skills add takboo/prod-skills --skill prod-t3
 npx skills add takboo/prod-skills --skill prod-orca
+npx skills add takboo/prod-skills --skill prod-swarm
 ```
 
-With Orca and the relevant core skills available, explicitly invoke `$prod-orca Implement <change> on this machine`. Installing the full suite makes the adapter available. Ordinary delivery still follows `prod-ship`.
+**Opt-in scheduling adapters**: Installing the full suite makes optional adapters (`prod-t3`, `prod-orca`, `prod-swarm`) available only — they never auto-activate merely because they are installed. Enable an adapter once per host in your host user instructions or repository `AGENTS.md` (activated only after both host-ownership and dispatch-availability verification succeed), or invoke one explicitly (`$prod-t3`, `$prod-orca` inside a verified local Orca session, or `/swarm` / `$prod-swarm` inside standalone Antigravity). When no adapter is enabled, ordinary delivery falls back to harness-agnostic `prod-ship`; when an explicitly requested adapter is uninstalled or unavailable in the current session, the coordinator explains why and stops without silent fallback. The default `prod-gate/scripts/ext-review` (`os_readonly_sandbox`) review channel is independent and composes directly with any scheduling adapter.
 
 You can also symlink or copy `skills/*` into `~/.agents/skills/`, `~/.claude/skills/`, `~/.codex/skills/`, `~/.cursor/skills/`, or pin them inside a repo's `.agents/skills/`.
 
@@ -84,8 +86,9 @@ prod-bootstrap ──▶ prod-grill         ──▶ prod-repro (delegated dev 
 | **`prod-verify`** | Run the union of affected `docs/workflow.md` matrix rows against the exact candidate tree and report honest evidence levels | — |
 | **`prod-gate`** | Immutable `BASE`+`TARGET_TREE` read-only review via `ext-review` (`os_readonly_sandbox`, default) or transparent orchestrator delegate (`review_channel: "orchestrator_delegate"`, `isolation_level: "orchestrator_delegate_readonly"` with verified receipt + `inspection_evidence`), 4-state Repro-Before-Patch triage, 2-fix circuit breaker, and deterministic 3-outcome derivation | `scripts/ext-review`, `scripts/delivery-policy` |
 | **`prod-ship`** | Natural-language default autopilot delivery coordinator: keeps the main session at architectural altitude, delegates implementation and independent read-only review separately (zero dev↔reviewer direct loops), and chains `prod-audit` → `prod-settle` → `prod-verify` → `prod-gate` before commit | — |
-| **`prod-swarm`** *(optional)* | Thin coordinator adapter mapping `prod-gate` onto Antigravity `/swarm` with zero dev↔reviewer direct loops | — |
-| **`prod-orca`** *(optional)* | Explicitly invoke local Orca workers for implementation and independent review bound to the same tree | [Receipt example](skills/prod-orca/references/receipt.md) |
+| **`prod-t3`** *(optional)* | Opt-in scheduling adapter for T3 Code sessions (provider-native subagents + `delegate_task`, composable with `ext-review` or T3 delegate review) | [Receipt schema](skills/prod-t3/references/receipt.md) |
+| **`prod-orca`** *(optional)* | Opt-in scheduling adapter for verified local Orca structured chat sessions (supervised Orca workers, composable with `ext-review` or Orca delegate review) | [Receipt schema](skills/prod-orca/references/receipt.md) |
+| **`prod-swarm`** *(optional)* | Opt-in coordinator adapter for standalone Antigravity App / standalone `agy` CLI native Swarm (never inside Orca or T3 sessions; zero dev↔reviewer direct loops) | — |
 
 ---
 
@@ -98,7 +101,7 @@ prod-bootstrap ──▶ prod-grill         ──▶ prod-repro (delegated dev 
 | **`check-docs.mjs`** *(optional reference gate)* | **Node.js (zero npm deps)** | Parameterized via `egm-docs.config.json`. Non-Node repos may run it via Node or declare their own native doc check in `docs/workflow.md`. |
 | **`check-invariants.mjs` / `design-lint.mjs`** *(optional)* | Node.js + repo devDeps (`@babel/parser` / `postcss`) | JS/TS/JSX AST scanner with pluggable `invariants.rules.mjs` and paired positive/negative fixtures. |
 
-Harness setup guides: [Claude Code](docs/adapters/claude-code.md) · [Codex CLI](docs/adapters/codex.md) · [T3 Code](docs/adapters/t3-code.md) · [Antigravity `/swarm`](skills/prod-swarm/SKILL.md) · [Orca](skills/prod-orca/SKILL.md).
+Harness setup guides: [Claude Code](docs/adapters/claude-code.md) · [Codex CLI](docs/adapters/codex.md) · [T3 Code](docs/adapters/t3-code.md) ([prod-t3](skills/prod-t3/SKILL.md)) · [Orca](skills/prod-orca/SKILL.md) · [Antigravity Swarm](skills/prod-swarm/SKILL.md).
 
 ---
 

@@ -1,32 +1,59 @@
 # Using `prod-skills` with T3 Code
 
-In **T3 Code**, you have **two complementary ways** to run external reviews under `prod-gate`, depending on whether you prioritize **live UI visibility** or **strict OS-level CLI sandboxing**:
+T3 Code scheduling is provided by the standalone optional skill [skills/prod-t3/SKILL.md](../../skills/prod-t3/SKILL.md) (with its self-contained delegate receipt guide in [skills/prod-t3/references/receipt.md](../../skills/prod-t3/references/receipt.md)).
 
-## Mode 1: T3 Native `delegate_task` (`role: "review"`) — Live Visible in T3 UI *(Recommended for interactive sessions)*
+## Install & Opt-In Enablement
 
-Calling `ext-review` as a background shell command runs `codex exec` inside a terminal subprocess, so its reasoning and tool calls are opaque inside T3's UI until completion.
+```sh
+# Install the full suite (makes optional adapters available only)
+npx skills add takboo/prod-skills
 
-To watch the external reviewer's live reasoning, `git diff` commands, and findings inside a native T3 child thread while still passing deterministic `delivery-policy` enforcement:
+# Or install just the standalone T3 adapter alongside core skills
+npx skills add takboo/prod-skills --skill prod-t3
+```
 
-1. Call `orchestrator_capabilities` once to pick a **different provider/model** from your main session (e.g., Codex / GPT when your main session is Gemini or Claude).
-2. Capture immutable `BASE` (`git rev-parse --verify 'HEAD^{commit}'`) and `TARGET_TREE` (`git write-tree`), write the review request brief to a non-committed file, and compute its SHA-256 (`expected_request_sha256` / `request_sha256`).
-3. Start a child reviewer with `delegate_task`:
-   - `role: "review"`
-   - `target: { providerInstanceId: "<codex-provider>", model: "<gpt-model>", options: { reasoningEffort: "high" } }`
-   - Include the exact `BASE`, `TARGET_TREE`, repo-wide `git diff` command, Contract, and `Non-Goals` in `task`, requiring `Verdict: LGTM` or `Verdict: Changes Requested` on line 1 followed by substantive review findings/rationale and the exact files/commands inspected.
-4. After the child finishes, verify and build the structured receipt JSON (non-committed):
-   - Save the child's verbatim review text to `output_file` and compute its UTF-8 `output_sha256` digest.
-   - Verify the candidate tree was not mutated (`git write-tree == TARGET_TREE` and working tree matches the pre-review state) and record `working_tree_unchanged: true`.
-   - Populate the required `orchestrator_delegate` receipt fields:
-     - `review_channel`: `"orchestrator_delegate"`
-     - `isolation_level`: `"orchestrator_delegate_readonly"`
-     - `status`: `"ok"`, `verdict`: `"LGTM"` or `"Changes Requested"`, `gate_failures`: `[]`
-     - `review_base`: `<BASE>`, `review_tree`: `<TARGET_TREE>`, `request_sha256`: `<sha256 of brief>` (must match `expected_request_sha256` in `delivery-record.json`)
-     - `delegate_ref`: `<child thread/task ref>`, `reviewer_provider`: `<providerInstanceId>`, `reviewer_model`: `<model>`
-     - `output_file`: `<path to saved review text>`, `output_sha256`: `<sha256 of review text>`
-     - `working_tree_unchanged`: `true`
-     - `inspection_evidence`: `{ "files_inspected": ["..."], "commands_run": ["..."] }` (at least one non-empty entry; bare one-line `Verdict: LGTM` fails closed)
-5. Evaluate deterministically with:
+Installing `prod-t3` makes it available only — it never auto-activates merely because it is installed. Enable it in either of two ways:
+
+- **Explicit per-request invocation (Priority 2)**: Invoke `$prod-t3` directly. If T3 session binding or required dispatch availability fails, the coordinator explains why clearly and stops without silent fallback.
+- **Opt-in host/repo enablement (Priority 3)**: Opt into `prod-t3` in your T3 host user instructions or repository `AGENTS.md`. Ordinary delivery prompts then route through `prod-t3` only after **host ownership** and **dispatch availability** for the required dispatch path (a callable provider-native subagent tool on the native path, or `orchestrator_capabilities` before `delegate_task`) verify for the current session; otherwise they fall back cleanly to harness-agnostic `prod-ship`.
+
+## Three Independent Concerns
+
+1. **Host Ownership (primary evidence)**:
+   - Requires BOTH T3-injected host runtime instructions **AND** trusted current-thread binding — e.g., read-only `t3_thread_configure({})` (omitting `threadId` and `modelSelection`) returning the bound current thread. Host ownership does **not** require `orchestrator_capabilities` or `parentThreadId == T3CODE_THREAD_ID`.
+   - **Shell variables (`T3CODE_THREAD_ID`, etc.)**: When present, cross-check for consistency against the bound thread. Missing shell variables do not by themselves negate a bound T3 session; conflicting IDs fail conservatively (do not auto-route).
+   - `.t3` paths, environment variables alone, MCP tool names alone (external agents can connect to T3 MCP), and model/provider names are corroborating signals only and never sufficient alone.
+   - When running the Antigravity provider inside T3 Code, T3 Code still owns the session — do not route to `prod-swarm`.
+2. **Dispatch Availability & Delegation Rules**:
+   - For same-provider/model tasks staying on the native path, verify that a callable provider-native subagent tool is available in the current session without calling `orchestrator_capabilities`.
+   - Reserve `orchestrator_capabilities` strictly for the pre-`delegate_task` availability check (call once before the first `delegate_task` call to check `features.appOwnedSubagents` and available target providers/models).
+   - When the required dispatch path is unavailable, apply the Priority 2 explicit-request stop (report the exact failure reason without silent fallback) or Priority 3 opt-in fallback to generic `prod-ship`.
+   - Same provider, available model, and no extra settings/worktree/background isolation → provider-native subagent.
+   - Cross-provider, explicit model/reasoning settings, isolated worktree, or background delegation → `delegate_task`.
+   - Respect T3's higher-priority inline small-fix instruction when applicable (keep bounded and disclose transparently in handoff); never send follow-up messages to a completed prior-turn native subagent after a `delegate_task` wakeup; open a fresh `delegate_task` for each follow-up review round; keep browser and host-privilege E2E checks in the coordinator rather than inside sandboxed dev subagents.
+3. **Review Channel (independent from scheduling)**:
+   - Scheduling implementation through `prod-t3` composes directly with either review channel below.
+
+## Provider Verification Status
+
+- **T3 + Codex**: Primary supported surface (`t3_thread_configure({})` thread binding, `orchestrator_capabilities`, and `delegate_task(role: "review")` cross-provider review receipt verified; full new-session opt-in skill discovery and routing requires per-host integration verification).
+- **T3 + Antigravity**: Observed shell-variable and MCP tool-exposure inconsistencies; remains **unverified** until explicitly tested end-to-end.
+
+## Review Channel Composition
+
+### Default: Bundled `skills/prod-gate/scripts/ext-review` CLI — Strict OS Read-Only Sandbox
+
+`prod-gate/scripts/ext-review` (`os_readonly_sandbox`) remains the default review channel and composes directly with `prod-t3` implementation dispatch. Use it when you want hardened subprocess isolation (`-s read-only --strict-config --ignore-user-config --ignore-rules`, zero MCP/hooks/plugins, immutable `output_sha256` receipts) or identical behavior across Claude Code, Codex CLI, Cursor, and CI.
+
+- Live progress inspection in T3: `ext-review` writes live JSONL events to `$(git rev-parse --git-common-dir)/ext-review/uid-<uid>/<binding>/attempts/<run_id>/events.jsonl` while running, which you can tail in a terminal pane if desired.
+
+### Optional: T3 Native `delegate_task` (`role: "review"`) — Live Visible in T3 UI
+
+When live T3 UI visibility is preferred and lower isolation (`orchestrator_delegate_readonly`) is permitted by user/policy:
+
+1. Pin immutable `BASE` (`git rev-parse --verify 'HEAD^{commit}'`) and `TARGET_TREE` (`git write-tree`), write the review brief outside the checkout, and compute its UTF-8 SHA-256 (`expected_request_sha256` / `request_sha256`).
+2. Dispatch a fresh cross-provider `delegate_task` (`role: "review"`) against `BASE`, `TARGET_TREE`, and the exact brief, requiring `Verdict: LGTM` or `Verdict: Changes Requested` on line 1 followed by substantive findings and inspected files/commands.
+3. Verify the working tree is unchanged (`working_tree_unchanged: true`), save raw UTF-8 review bytes (`output_file` + `output_sha256`), verify the original `task` brief body in T3 child thread readback matches `request_sha256` byte-for-byte (T3 may prepend a fixed role prefix to `user_message` while keeping the `task` body verbatim), record `delegate_ref`, `reviewer_provider`, `reviewer_model` (MUST record verified actual executed-model evidence via `executedModel` from T3 child thread readback; missing or ambiguous `executedModel` evidence MUST be treated as a `REVIEWER_GAP` recorded in `gate_failures` before `delivery-policy` evaluation and NEVER substituted with the requested `model` parameter), and non-empty `inspection_evidence`, and evaluate per [skills/prod-t3/references/receipt.md](../../skills/prod-t3/references/receipt.md):
    ```sh
    skills/prod-gate/scripts/delivery-policy evaluate \
      --record <delivery-record.json> \
@@ -34,17 +61,4 @@ To watch the external reviewer's live reasoning, `git diff` commands, and findin
      --gates <gates.json> \
      --min-isolation orchestrator_delegate_readonly
    ```
-   This enforces the exact Priority 1 → 2 → 3 → `else` MECE rules, `max_fix_rounds = 2`, original-severity P0/P1 protections, and emits a transparency advisory noting that `orchestrator_delegate_readonly` is below `os_readonly_sandbox` (the default `--min-isolation os_readonly_sandbox` fails closed on delegate receipts). Always report the actual channel and isolation level honestly.
-6. For follow-up rounds, open a new `delegate_task` with the prior findings, new tree OID, and delta diff (preserving `fix_attempts_used`).
-
-> **Operational notes (subagent lifecycle, host delegation limits & E2E boundaries):**
-> - Strict delegation is **not** universally executable on T3 Code because T3 injects a higher-priority runtime instruction: `"Fix small review findings yourself; start no delegate for them"`.
->   - For non-trivial implementation, rework, or post-review edits permitted by host rules, spawn a **fresh** implementation/fix subagent (or `delegate_task` only when cross-provider, settings, or worktree isolation is needed), and never send follow-up messages to a completed prior-turn native subagent after a `delegate_task` wakeup.
->   - When T3's higher-priority host instruction prohibits starting a delegate for small review findings, obey the host rule, keep the inline fix strictly bounded, and disclose transparently in the handoff that the host restriction prevented strict delegation.
-> - Keep browser and host-privilege E2E checks (such as headless browser screenshot scripts) in the coordinator rather than inside sandboxed dev subagents, where restricted sandboxes can cause silent hangs.
-
-## Mode 2: Bundled `skills/prod-gate/scripts/ext-review` CLI — Strict OS Read-Only Sandbox
-
-Use `ext-review` directly when you need hardened subprocess isolation (`-s read-only --strict-config --ignore-user-config --ignore-rules`, zero MCP/hooks/plugins, immutable `output_sha256` receipts) or when running identically across Claude Code, Codex CLI, Cursor, and CI.
-
-- Live progress inspection in T3: `ext-review` writes live JSONL events to `$(git rev-parse --git-common-dir)/ext-review/uid-<uid>/<binding>/attempts/<run_id>/events.jsonl` while running, which you can tail in a terminal pane if desired.
+4. Always report the actual channel, isolation level, and lower-isolation transparency advisory honestly. Open a fresh `delegate_task` for each follow-up round while preserving `fix_attempts_used`.

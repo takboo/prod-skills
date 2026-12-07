@@ -33,6 +33,15 @@ FORBIDDEN_HARNESS_TERMS_IN_CORE = (
     r"\bpost_message\b",
     r"\bArtifactDirectory\b",
     r"\bBypassSandbox\b",
+    r"\bprod-t3\b",
+    r"\bprod-orca\b",
+    r"\bprod-swarm\b",
+    r"\bdelegate_task\b",
+    r"\borchestrator_capabilities\b",
+    r"\bt3_thread_configure\b",
+    r"\bORCA_STRUCTURED_SESSION\b",
+    r"\bT3CODE_THREAD_ID\b",
+    r"\bORCA_CLI_COMMAND\b",
 )
 
 
@@ -266,6 +275,120 @@ class SkillInstallAndHygieneE2ETests(unittest.TestCase):
                     re.search(pattern, text),
                     f"Harness-specific term {pattern!r} leaked into core skill {skill_name}",
                 )
+
+    def test_optional_harness_adapters_standalone_install_and_hygiene(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            install_root = Path(td)
+
+            # 1. Standalone prod-t3 install & contract hygiene
+            t3_dst = install_root / ".agents" / "skills" / "prod-t3"
+            shutil.copytree(SKILLS_DIR / "prod-t3", t3_dst)
+            t3_skill = t3_dst / "SKILL.md"
+            t3_receipt = t3_dst / "references" / "receipt.md"
+            self.assertTrue(t3_skill.is_file())
+            self.assertTrue(t3_receipt.is_file())
+
+            t3_text = t3_skill.read_text(encoding="utf-8")
+            self.assertTrue(t3_text.startswith("---\nname: prod-t3\n"))
+            self.assertNotIn("disable-model-invocation: true", t3_text)
+            self.assertIn("Reply in the user's language", t3_text)
+            for required in (
+                "t3_thread_configure({})",
+                "T3CODE_THREAD_ID",
+                "Missing shell variables MUST NOT",
+                "orchestrator_capabilities",
+                "features.appOwnedSubagents",
+                "delegate_task",
+                "ext-review",
+                "os_readonly_sandbox",
+                "orchestrator_delegate_readonly",
+                "references/receipt.md",
+            ):
+                self.assertIn(required, t3_text)
+
+            t3_receipt_text = t3_receipt.read_text(encoding="utf-8")
+            for required in (
+                '"review_channel": "orchestrator_delegate"',
+                '"isolation_level": "orchestrator_delegate_readonly"',
+                "executedModel",
+                "user_message",
+                "expected_request_sha256",
+                "request_sha256",
+                "output_sha256",
+                "working_tree_unchanged",
+                "inspection_evidence",
+                "delivery-policy",
+                "--min-isolation orchestrator_delegate_readonly",
+            ):
+                self.assertIn(required, t3_receipt_text)
+
+            # 2. Standalone prod-orca install & contract hygiene
+            orca_dst = install_root / ".agents" / "skills" / "prod-orca"
+            shutil.copytree(SKILLS_DIR / "prod-orca", orca_dst)
+            orca_skill = orca_dst / "SKILL.md"
+            orca_receipt = orca_dst / "references" / "receipt.md"
+            self.assertTrue(orca_skill.is_file())
+            self.assertTrue(orca_receipt.is_file())
+            self.assertFalse((orca_dst / "agents" / "openai.yaml").exists())
+            self.assertFalse((orca_dst / "agents").exists())
+
+            orca_text = orca_skill.read_text(encoding="utf-8")
+            self.assertTrue(orca_text.startswith("---\nname: prod-orca\n"))
+            self.assertNotIn("disable-model-invocation: true", orca_text)
+            self.assertNotIn("Outside Orca, use only", orca_text)
+            self.assertIn("Reply in the user's language", orca_text)
+            for required in (
+                "ORCA_STRUCTURED_SESSION=1",
+                "ORCA_AGENT_SESSION_ID",
+                "orcaSessionId",
+                "ORCA_TERMINAL_HANDLE",
+                "caller: null",
+                "ORCA_CLI_COMMAND",
+                "ext-review",
+                "os_readonly_sandbox",
+                "--spec-file",
+                "expected_request_sha256",
+                "request_sha256",
+                "orchestrator_delegate_readonly",
+                "references/receipt.md",
+            ):
+                self.assertIn(required, orca_text)
+
+            orca_receipt_text = orca_receipt.read_text(encoding="utf-8")
+            for required in (
+                "--spec-file",
+                "expected_request_sha256",
+                "request_sha256",
+                "stored Orca Task spec",
+                "orchestrator_delegate_readonly",
+                "--min-isolation orchestrator_delegate_readonly",
+            ):
+                self.assertIn(required, orca_receipt_text)
+
+            # 3. Standalone prod-swarm install & contract hygiene
+            swarm_dst = install_root / ".agents" / "skills" / "prod-swarm"
+            shutil.copytree(SKILLS_DIR / "prod-swarm", swarm_dst)
+            swarm_skill = swarm_dst / "SKILL.md"
+            self.assertTrue(swarm_skill.is_file())
+
+            swarm_text = swarm_skill.read_text(encoding="utf-8")
+            self.assertTrue(swarm_text.startswith("---\nname: prod-swarm\n"))
+            self.assertNotIn("disable-model-invocation: true", swarm_text)
+            self.assertNotIn("Antigravity/T3 /swarm", swarm_text)
+            self.assertIn("Reply in the user's language", swarm_text)
+            for required in (
+                "ORCA_STRUCTURED_SESSION=1",
+                "T3-owned",
+                "/swarm",
+                'swarm(action="title"',
+                'swarm(action="add"',
+                'swarm(action="kill"',
+                "swarm_pane",
+                "open_board",
+                "prod-gate",
+                "ext-review",
+            ):
+                self.assertIn(required, swarm_text)
 
     def test_prod_gate_scripts_have_executable_bits(self) -> None:
         for script_name in ("ext-review", "delivery-policy"):

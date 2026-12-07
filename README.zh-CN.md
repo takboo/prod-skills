@@ -6,7 +6,7 @@
 
 绝大多数 AI 编程工作流为“从 0 到 1 的 Demo”优化；`prod-skills` 专为 **上线后的长期演进与维护** 而设计——让文档与磁盘代码保持一致、阻止 Agent 静默破坏生产数据或拿 Mock 冒充真机通过，并从机制上终结「为讨好评审不断打补丁 → 不断制造新 Bug」的返工死循环。
 
-无守护进程、无重型编排框架、无数据库依赖。仅由 **8 个核心自包含 Markdown Skill**、两个可选宿主适配器（`prod-swarm` 和 `prod-orca`）、**Python 3 标准库脚本** 与 **可参数化可执行门禁模板** 组成，可无损接入任意技术栈仓库。
+无守护进程、无重型编排框架、无数据库依赖。仅由 **8 个核心自包含 Markdown Skill**、三个可选宿主适配器（`prod-t3`、`prod-orca` 和 `prod-swarm`）、**Python 3 标准库脚本** 与 **可参数化可执行门禁模板** 组成，可无损接入任意技术栈仓库。
 
 ---
 
@@ -24,11 +24,13 @@ npx skills add takboo/prod-skills --skill prod-gate
 npx skills add takboo/prod-skills --skill prod-bootstrap
 npx skills add takboo/prod-skills --skill prod-grill
 
-# 单独安装可选的 Orca 适配器
+# 或按需单装任意可选宿主适配器
+npx skills add takboo/prod-skills --skill prod-t3
 npx skills add takboo/prod-skills --skill prod-orca
+npx skills add takboo/prod-skills --skill prod-swarm
 ```
 
-本机已有 Orca 和相应核心技能时，可输入 `$prod-orca 在本机实现 <改动>` 显式调用。全量安装也会提供此适配器，普通交付仍默认走 `prod-ship`。
+**按需启用的宿主调度适配器**：全量安装仅使可选适配器（`prod-t3`、`prod-orca`、`prod-swarm`）处于可用状态，绝不会因为已安装就自动启用。可在对应宿主的用户指令或仓库 `AGENTS.md` 中显式启用一次（且须同时通过宿主归属与调度可用性校验才会生效），或在单次请求中显式调用（`$prod-t3`、已验证本机 Orca 会话中的 `$prod-orca`、或独立 Antigravity 中的 `/swarm` / `$prod-swarm`）。未启用适配器时，普通交付默认回落至宿主无关的 `prod-ship`；若显式请求的适配器未安装或在当前会话不可用，协调器会说明原因并停止，不做静默回退。默认的 `prod-gate/scripts/ext-review`（`os_readonly_sandbox`）评审通道与调度适配器相互独立，可直接与任意适配器组合使用。
 
 也可直接软链或复制到 `~/.agents/skills/`、`~/.claude/skills/`、`~/.codex/skills/`、`~/.cursor/skills/`，或钉死在项目仓库的 `.agents/skills/` 中随 Git 共享。
 
@@ -84,8 +86,9 @@ prod-bootstrap ──▶ prod-grill           ──▶ prod-repro（委托实�
 | **`prod-verify`** | 对精确候选树运行 `docs/workflow.md` 受影响矩阵行的并集，如实汇报退出码与证据等级 | — |
 | **`prod-gate`** | 基于不可变 `BASE`+`TARGET_TREE` 的独立只读评审：默认 `ext-review`（`os_readonly_sandbox`）或透明编排器委托评审（`review_channel: "orchestrator_delegate"`、`isolation_level: "orchestrator_delegate_readonly"`，配已验回执与 `inspection_evidence`），四态 Repro-Before-Patch 裁决、2 次修复熔断与三终态确定性推导 | `scripts/ext-review`、`scripts/delivery-policy` |
 | **`prod-ship`** | 自然语言默认自动驾驶交付协调器：主会话保持架构/协调高度，实现与独立只读评审分离（零开发↔评审直连），自动串联 `prod-audit` → `prod-settle` → `prod-verify` → `prod-gate` 并停在提交前 | — |
-| **`prod-swarm`** *(可选)* | 面向 Antigravity `/swarm` 的极薄协调器适配层（保持开发与外部评审零直连） | — |
-| **`prod-orca`** *(可选)* | 显式调用本机 Orca 工作会话，分别完成实现和绑定同一候选树的独立评审 | [评审回执示例](skills/prod-orca/references/receipt.md) |
+| **`prod-t3`** *(可选)* | 面向 T3 Code 会话的按需调度适配器（支持原生子代理与 `delegate_task`，可与 `ext-review` 或 T3 委托评审组合） | [评审回执规范](skills/prod-t3/references/receipt.md) |
+| **`prod-orca`** *(可选)* | 面向已验证本机 Orca 结构化聊天会话的按需调度适配器（托管 Orca 工作会话，可与 `ext-review` 或 Orca 委托评审组合） | [评审回执规范](skills/prod-orca/references/receipt.md) |
+| **`prod-swarm`** *(可选)* | 面向独立 Antigravity App / 独立 `agy` CLI 原生 Swarm 的按需协调器适配层（禁止在 Orca 或 T3 会话中激活；零开发↔评审直连） | — |
 
 ---
 
@@ -98,7 +101,7 @@ prod-bootstrap ──▶ prod-grill           ──▶ prod-repro（委托实�
 | **`check-docs.mjs`** *(可选参考文档门禁)* | **Node.js（零 npm 依赖）** | 通过 `egm-docs.config.json` 参数化。非 Node 仓库可用系统 Node 运行，或在 `docs/workflow.md` 登记原生文档检查命令。 |
 | **`check-invariants.mjs` / `design-lint.mjs`** *(可选)* | Node.js + 项目 devDeps（`@babel/parser` / `postcss`） | JS/TS/JSX AST 扫描引擎，配可插拔 `invariants.rules.mjs` 与成对正/负向夹具单测。 |
 
-宿主适配指南：[Claude Code](docs/adapters/claude-code.md) · [Codex CLI](docs/adapters/codex.md) · [T3 Code](docs/adapters/t3-code.md) · [Antigravity `/swarm`](skills/prod-swarm/SKILL.md) · [Orca](skills/prod-orca/SKILL.md)。
+宿主适配指南：[Claude Code](docs/adapters/claude-code.md) · [Codex CLI](docs/adapters/codex.md) · [T3 Code](docs/adapters/t3-code.md)（[prod-t3](skills/prod-t3/SKILL.md)）· [Orca](skills/prod-orca/SKILL.md) · [Antigravity Swarm](skills/prod-swarm/SKILL.md)。
 
 ---
 
