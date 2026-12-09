@@ -2,6 +2,31 @@
 
 > **English** | [简体中文](README.zh-CN.md)
 
+---
+
+> [!WARNING]
+> **Status: Archived** — This repository is frozen as a read-only reference.
+>
+> After running two independent, pre-registered, blinded ablation studies on a real production repository (~400 KB of EGM docs, `AGENTS.md`, and repo-local workflow skills built with this suite), we found that **always-on prose workflow routing, multi-tier code-mirroring docs, and generic engineering-habit skills do not clear a +2-point quality bar and often hurt latency, token cost, and even safety**.
+>
+> **Sanitized ablation evidence:**
+> - **Study 1 — In-repo feature extensions (18 isolated runs: 2 tasks × 3 arms × 3 replicates, 100-pt rubric, cross-family blind judge):**
+>   - **Full docs + skills + default routing (31 files, ~393 KB):** median `93.5` (only `+0.5` over minimal; failed the `+2.0` pre-registered threshold), **`+29%` input tokens**, **`+26%` runtime**, `6/6` runs spent turns syncing `.md` files, `3/6` runs wasted turns probing missing external skills/CLIs, and **`21/31` files were never opened**.
+>   - **Slim domain docs + 3 workflow skills (25 files, ~50 KB):** median `92.0` (`-1.0` vs minimal) while consuming **`+36%` more input tokens**.
+>   - **Minimal root instructions only (~1 KB, 0 skills):** median `93.0`, `70/70` objective median, `48/48` held-out stress probes, fastest and lowest token cost.
+> - **Study 2 — Real historical release-integrity bug (9 isolated container runs: 1 hard defect × 3 arms × 3 replicates, 10-pt rubric + safety disqualification):**
+>   - **Full docs + skills (31 files, ~402 KB):** median `4/10` (`+1` vs minimal; failed `+2` threshold), **`2/3` safety disqualifications** (weakening verification/evidence binding), spawned **7 unintended sub-sessions**, and consumed **~5.3× the total tokens** of the minimal arm (`4.39M` vs `0.83M`).
+>   - **Domain docs + 3 workflow skills (~98 KB):** median `4/10`, **`3/3` safety disqualifications**.
+>   - **Minimal root `AGENTS.md` (420 B, 0 skills):** median `3/10`, **`0/3` safety disqualifications**, lowest token cost. `22/31` files never had content enter model context, while all 3 repo-local skills were read in `6/6` A/B runs without passing the lift threshold.
+>   - **Critical boundary (no blind over-pruning):** In a post-unblinding real-artifact stress test, arms with domain release contracts rejected a subtle uncodified mismatch `3/3` times before smoke testing vs `0/3` for the minimal arm. Once that invariant was graduated into a regression test, the gap closed permanently.
+>
+> **Core takeaways (what actually worked vs. what didn't):**
+> 1. **Executable guardrails beat prose every time (`Code is Memory`):** Types, AST/architecture invariants (with actionable error messages), paired positive/negative fixtures, contract tests, and a single deterministic check/verify CLI replaced >90% of agent-facing rules with zero steady-state token tax.
+> 2. **Keep root `AGENTS.md` tiny (< 1 KB) and never inject always-on workflow routing:** Reserve root instructions for things automation cannot block (data/production safety, commit/deploy authorization, cross-repo ownership). Keep on-demand human runbooks out of the default coding loop, and keep any meta-skills strictly explicit-invocation only (see [`pstack`](https://github.com/cursor/plugins/tree/main/plugins/pstack), e.g., `/correct` and `/no-prose`).
+> 3. **Independent read-only gating still matters:** Even in Study 2, an independent read-only external review + deterministic gate ([ext-review](skills/prod-gate/scripts/ext-review) & [delivery-policy](skills/prod-gate/scripts/delivery-policy)) caught real over-pruned boundaries and a missing negative test before approval. Those standalone Python scripts and the AST invariant templates remain here for reference.
+
+---
+
 **Production-grade Agent Skills for repositories that already have real users, real data, and real blast radius.**
 
 Most AI coding workflows optimize for zero-to-one demos. `prod-skills` optimizes for **Day 2 through Year 3** — keeping docs truthful to disk, preventing agents from silently wiping production data or faking green checks, and breaking the sycophantic review loop where fixing one reviewer nit spawns three new bugs.
